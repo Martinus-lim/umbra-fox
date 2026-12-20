@@ -6,8 +6,8 @@
   ],
   "orientation": "any",
   "multiplayer": false,
-  "summary": "First release",
-  "description": "A bright wuxia tower defense on a lantern-festival night. A fox-masked thief can only walk in shadow: burst lanterns with daggers to spread darkness in chain reactions, hold one button to stop time and queue a volley, and place shadow puppets that only fight in the dark. Coins are both money and life. 5 districts, 12 permanent upgrades, day and week leaderboards, 4 languages. All graphics, fonts and sounds are made in code.",
+  "summary": "The fox now only bursts lanterns: place puppets on any tile off the road, they doze only after 2s of light, and enemies have less health.",
+  "description": "A bright wuxia tower defense on a lantern-festival night. As a fox-masked thief, place shadow puppets on any tile off the road and burst lanterns to spread darkness in chain reactions; puppets fall asleep in steady light. Slow time with moonlight to plan. Coins are both money and life. 5 districts, 12 permanent upgrades, day and week leaderboards, 4 languages. All graphics, fonts and sounds are made in code.",
   "serveDir": "/game",
-  "requestedAt": "2026-12-20T07:31:54Z"
+  "requestedAt": "2026-12-20T08:53:00Z"
 }

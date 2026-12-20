@@ -4651,13 +4651,14 @@ const CONFIG = {
   warnLead: 0.9, earLead: 0.3, fair: { minWarn: 0.5, holdMax: 1.2 },
   stepCd: 0.18,
   dagger: { range: 3.5, cd: 0.6, dmg: 1, speed: 14, retarget: 1.5, pierceR: 1.2 },
-  blastR: 1.5, blastDmg: 1, chainR: 2.0, chainDelay: 0.16, squibChainR: 2.5, squibDmg: 2, kiteChainR: 2.5,
+  blastR: 1.5, fixedBlastR: 2.2, blastDmg: 1,   /* 축제 등불은 크게 터져 길까지 닿는다(길에서 2칸 떨어진 등불 포함) */
+  chainR: 2.0, chainDelay: 0.16, squibChainR: 2.5, squibDmg: 2, kiteChainR: 2.5,
   comboWindow: 1.5, fixedR: 1.5, darkSpeed: 0.8, slack: 0.05,
   stop: { scale: 0.06, drain: 30, max: 100, start: 50, minStart: 8, latchMs: 250, gain: { kill: 5, burst: 3, close: 6, passive: 1.2 } },
   queueMax: 3, volleyGap: 0.08,
   build: { time: 7, first: 9, cp: 12 }, relightTele: 1.5, spawnTele: 1.0, callCoin: 1,
   stealTime: 0.6, fleeSpeed: 1.15, monkFleeD5: 0.7,
-  tower: { sell: 0.5, wakeDelay: 0.3, rage: 3, rageCd: 0.5, shadeCap: 2, dartSpeed: 10, emberSpeed: 7, netPulse: 1.2 },
+  tower: { sell: 0.5, sleepDelay: 2.0, wakeDelay: 0.3, rage: 3, rageCd: 0.5, shadeCap: 2, dartSpeed: 10, emberSpeed: 7, netPulse: 1.2 },
   hitR: 0.55, magnetShot: { touch: 0.95, mouse: 0.75 }, magnetCell: { touch: 0.8, mouse: 0.6 },
   lock: { screen: 0.4, resume: 0.25 },
   score: { max: 9999999, close: 5, back: 10, burst: 2, wave: 50, perfect: 1.5 },
@@ -4668,7 +4669,8 @@ const CONFIG = {
   gim: { boatSpeed: 0.55, boatR: 1.5, boatRows: [4, 5], gust: [14, 9], gustTele: 1.0, gustOff: 4, beam: [3, 2], beamTele: 1.0, beamLen: 5 },
   quality: { downMs: 12, downS: 2, upMs: 7, upS: 5 }, cacheMaxMB: 25,
   trapCd: 8, sleepHint: 5, chestNear: 3,
-  endless: { hp: 0.10, spd: 0.01, spdMax: 1.3, bossEvery: 5 }, waveHp: [0.5, 0.07]
+  endless: { hp: 0.10, spd: 0.01, spdMax: 1.3, bossEvery: 5 }, waveHp: [0.5, 0.07],
+  hpMul: 0.75   /* 여우가 적을 직접 치지 않는다(등불만 터뜨림) → 적 체력 배수. 봇으로 조정 */
 };
 
 /* 적 표 (DESIGN §3). spd 칸/s, r 등불 반경(칸), steal 훔침, coin 처치 엽전, pts 점수, th 위협(예산) */
@@ -4704,7 +4706,8 @@ const UP_BY = {}; for (const u of UPGRADES) UP_BY[u.id] = u;
 function upStats(up) {
   const L = (k) => (up && isNum(up[k]) ? clamp(up[k] | 0, 0, UP_BY[k].cost.length) : 0);
   return {
-    coins: CONFIG.coins.start + 10 * L('purse'), range: CONFIG.dagger.range + 0.5 * L('reach'), dmg: CONFIG.dagger.dmg + L('blade'), pierce: L('pierce') > 0,
+    coins: CONFIG.coins.start + 10 * L('purse'), range: 99, dmg: CONFIG.dagger.dmg, pierce: L('pierce') > 0,
+    towerR: 0.25 * L('reach'), blastDmg: CONFIG.blastDmg + 0.5 * L('blade'), stealMul: [1, 0.8, 0.6][L('veil')],
     moonMax: CONFIG.stop.max + 20 * L('moon'), moonRings: L('moon'), queueMax: CONFIG.queueMax + L('queue'), chainR: CONFIG.chainR + 0.25 * L('fuse'),
     caughtPct: CONFIG.caughtPct * [1, 0.75, 0.5][L('veil')], warnLead: CONFIG.warnLead + (L('ear') ? CONFIG.earLead : 0),
     towers: { dart: true, net: L('net') > 0, shade: L('shade') > 0, spark: L('spark') > 0 }
@@ -4759,6 +4762,9 @@ const MapData = (function () {
     for (const p of D.paths) { D.gates.push(p[0]); for (const c of p) { D.pathCell[c] = 1; if (D.kind[c] === 'water') { D.kind[c] = 'bridge'; D.water[c] = 0; D.walk[c] = 1; } } }
     /* 다리: 강 줄 위의 길 칸 (지도 문자 '=' 가 강 줄에 있으면 다리) */
     for (let i = 0; i < NN; i++) if (D.kind[i] === 'path') { const y = CY(i); if (src.rows[y].indexOf('~') >= 0) D.kind[i] = 'bridge'; }
+    /* 인형 세울 수 있는 칸: 길·다리·문·궤짝·등불·담·강이 아닌 칸 전부 */
+    D.build = new Uint8Array(NN); D.buildList = []; D.nearPath = new Uint8Array(NN);
+    for (let i = 0; i < NN; i++) { const k = D.kind[i]; if (D.walk[i] && (k === 'ground' || k === 'slot') && !D.pathCell[i] && D.lanterns.indexOf(i) < 0 && i !== D.chest) { D.build[i] = 1; D.buildList.push(i); for (let j = 0; j < NN; j++) if (D.pathCell[j] && dist(CX(i), CY(i), CX(j), CY(j)) <= 2.01) { D.nearPath[i] = 1; break; } } }
     D.maskCache = new Map();
     return D;
   }
@@ -5008,6 +5014,12 @@ const Sim = (function () {
     for (const L of S.lights) if ((L.kind === 'fixed' || L.kind === 'boat') && (L.on || L.state === 'fuse') && L.cell >= 0) { const p = lightPos(S, L, {}); out.push({ type: 'li', id: L.id, x: p.x, y: p.y, pri: 2, k: L.kind }); }
     return out;
   }
+  /* 여우가 노릴 수 있는 표적인가: 등불(축제·배) 또는 켜진 등불을 든 적(후광 제외) */
+  function foxCan(S, tt, id) {
+    if (tt === 'li') return !!targetPos(S, 'li', id, P1);
+    const e = enById(S, id); return !!(e && e.state !== 'die' && e.L && (e.L.on || e.L.state === 'fuse') && e.L.kind !== 'halo');
+  }
+  const canBuild = (S, c) => c >= 0 && c < NN && S.D.build[c] === 1 && !S.towers.some((T) => T.cell === c);
   function targetPos(S, tt, id, out) {
     if (tt === 'en') { const e = enById(S, id); if (!e || e.state === 'die') return null; return enemyPos(S, e, out); }
     const L = lightById(S, id); if (!L || !(L.on || L.state === 'fuse') || L.cell < 0) return null; return lightPos(S, L, out);
@@ -5032,7 +5044,7 @@ const Sim = (function () {
   /* ---------------- 적 ---------------- */
   function spawn(S, kind, gate, hpMul, spdMul, atIdx) {
     const T = ENEMIES[kind], D = S.D, path = D.paths[clamp(gate | 0, 0, D.paths.length - 1)];
-    const e = { id: S.nid++, k: kind, path, at: atIdx | 0, u: 0, dir: 1, spd: T.spd * (spdMul || 1), hp: T.hp * (hpMul || 1), hpMax: T.hp * (hpMul || 1), state: 'spawn', st: 0,
+    const e = { id: S.nid++, k: kind, path, at: atIdx | 0, u: 0, dir: 1, spd: T.spd * (spdMul || 1), hp: T.hp * (hpMul || 1) * CONFIG.hpMul, hpMax: T.hp * (hpMul || 1) * CONFIG.hpMul, state: 'spawn', st: 0,
       lamp: T.lamp, L: null, shield: !!T.shield, loot: 0, slow: 0, stealT: 0, relT: 0, relL: -1, held: 0, fly: !!T.fly, x: 0, y: 0, vx: 0, vy: 0, lan: T.boss ? 4 : 0,
       bossRel: CONFIG.boss.relight, stunT: 0, root: 0, blastRoot: 0, gate, frac: 0, white: 0, free: false, lastCell: -1 };
     if (e.fly) {
@@ -5170,7 +5182,7 @@ const Sim = (function () {
   function doSteal(S, e) {
     if (S.tut) { e.at = 0; e.u = 0; e.state = 'walk'; if (e.L && e.L.on) lightMove(S, e.L, e.path[0], e.L.r10, true); E(S, 'tutBack', { id: e.id }); return; }
     const T = ENEMIES[e.k];
-    let want = T.boss ? Math.max(CONFIG.boss.stealMin, Math.floor(S.coins * CONFIG.boss.stealPct)) : T.steal;
+    let want = Math.round((T.boss ? Math.max(CONFIG.boss.stealMin, Math.floor(S.coins * CONFIG.boss.stealPct)) : T.steal) * S.st.stealMul);
     const got = -addCoins(S, -want, 'steal');
     e.loot = got; e.state = 'flee'; e.dir = -1; e.u = 0; S.perfect = false;
     S.log.lost.steal += got; S.log.stolenN++; if (got > 0) S.log.lastLoss = 'steal'; S.log.bossThief = !!T.boss; S.log.lastSteal = e.k;
@@ -5187,9 +5199,9 @@ const Sim = (function () {
   function burst(S, L, root, src) {
     if (!(L.on || L.state === 'fuse')) return;
     const p = lightPos(S, L, {}), owner = L.owner >= 0 ? enById(S, L.owner) : null;
-    let chainR = S.st.chainR, dmg = CONFIG.blastDmg, fw = 'peony';
+    let chainR = S.st.chainR, dmg = S.st.blastDmg, fw = 'peony';
     if (L.kind === 'carry') fw = 'small';
-    if (owner && ENEMIES[owner.k].big) { chainR = Math.max(chainR, CONFIG.squibChainR); dmg = CONFIG.squibDmg; fw = 'willow'; }
+    if (owner && ENEMIES[owner.k].big) { chainR = Math.max(chainR, CONFIG.squibChainR); dmg = CONFIG.squibDmg + (S.st.blastDmg - CONFIG.blastDmg); fw = 'willow'; }
     if (L.kind === 'kite') { chainR = Math.max(chainR, CONFIG.kiteChainR); fw = 'ring'; }
     if (L.kind === 'boat') fw = 'small';
     const darkBefore = countDark(S);
@@ -5217,7 +5229,8 @@ const Sim = (function () {
     if (ev.dark > 0) E(S, 'dawn', { x: p.x, y: p.y, n: ev.dark });
     /* 피해 (등불 주인 포함) */
     const hitList = [];
-    for (const e of S.en) { if (e.state === 'die') continue; const q = enemyPos(S, e, P0); if (dist(p.x, p.y, q.x, q.y) <= CONFIG.blastR + SLK) hitList.push(e); }
+    const bR = L.kind === 'fixed' ? CONFIG.fixedBlastR : CONFIG.blastR;
+    for (const e of S.en) { if (e.state === 'die') continue; const q = enemyPos(S, e, P0); if (dist(p.x, p.y, q.x, q.y) <= bR + SLK) hitList.push(e); }
     for (const e of hitList) {
       if (L.kind === 'boss' && e === owner) { damage(S, e, CONFIG.boss.lanternDmg, root, 'blast'); continue; }
       if (e.k === 'kite' && e === owner) { kill(S, e, root, 'blast'); continue; }
@@ -5259,19 +5272,22 @@ const Sim = (function () {
     if (s.k === 'ember') { const L = lightById(S, s.tid); if (L && (L.on || L.state === 'fuse')) burst(S, L, s.root, 'spark'); return; }
     if (s.tt === 'li') { const L = lightById(S, s.tid); if (L) burst(S, L, s.root, s.from); return; }
     const e = enById(S, s.tid); if (!e || e.state === 'die') return;
-    if (s.k === 'dart') { damage(S, e, s.dmg, s.root, 'dart'); return; }
-    /* 비도 */
+    if (s.k === 'dart') {
+      const p = enemyPos(S, e, {});
+      damage(S, e, s.dmg, s.root, 'dart');
+      if (S.st.pierce) {   /* 꿰뚫는 깃털: 가까운 적 하나 더 */
+        let best = null, bd = CONFIG.dagger.pierceR + SLK;
+        for (const o of S.en) { if (o === e || o.state === 'die' || o.k === 'kite') continue; const q = enemyPos(S, o, P1); const d = dist(p.x, p.y, q.x, q.y); if (d <= bd) { bd = d; best = o; } }
+        if (best) { E(S, 'pierce', { id: best.id }); damage(S, best, s.dmg, s.root, 'pierce'); }
+      }
+      return;
+    }
+    /* 비도 (여우는 등불만 터뜨린다) */
     if (e.k === 'kite' && e.L && e.L.on) { burst(S, e.L, s.root, 'dagger'); return; }
     if (e.shield && e.lamp === 'on') { const p = enemyPos(S, e, P0); E(S, 'blocked', { id: e.id, x: p.x, y: p.y }); return; }
     if (e.L && (e.L.on || e.L.state === 'fuse') && e.L.kind !== 'halo') { burst(S, e.L, s.root, 'dagger'); return; }
     const p = enemyPos(S, e, {});
-    E(S, 'bodyHit', { id: e.id, x: p.x, y: p.y });
-    damage(S, e, s.dmg, s.root, 'dagger');
-    if (S.st.pierce) {
-      let best = null, bd = CONFIG.dagger.pierceR + SLK;
-      for (const o of S.en) { if (o === e || o.state === 'die' || o.k === 'kite') continue; const q = enemyPos(S, o, P1); const d = dist(p.x, p.y, q.x, q.y); if (d <= bd) { bd = d; best = o; } }
-      if (best) { E(S, 'pierce', { id: best.id }); damage(S, best, s.dmg, s.root, 'pierce'); }
-    }
+    E(S, 'fizzle', { id: e.id, x: p.x, y: p.y });   // 날아가는 사이 등불이 꺼짐 → 빗나감
   }
 
   /* ---------------- 인형 ---------------- */
@@ -5286,10 +5302,12 @@ const Sim = (function () {
       const inWave = S.phase === 'wave';
       if (inWave) { S.log.towerT += dt; }
       const dark = T.k === 'shade' || isDark(S, T.cell);
-      if (!dark) { if (!T.sleep) { T.sleep = true; T.wakeT = 0; T.sleepAt = S.t; E(S, 'towerSleep', { id: T.id, k: T.k }); } if (inWave) { S.log.sleepT += dt; T.sleepT += dt; } continue; }
-      if (T.sleep) { T.wakeT += dt; if (inWave) S.log.sleepT += dt; if (T.wakeT < CONFIG.tower.wakeDelay) continue; T.sleep = false; const bb = S.t - S.lastBurstT < 0.8; if (bb && inWave) { T.rage = CONFIG.tower.rage; T.cd = Math.min(T.cd, 0.1); S.log.wakeN = (S.log.wakeN || 0) + 1; } E(S, 'towerWake', { id: T.id, k: T.k, byBurst: bb }); }
+      /* 빛을 sleepDelay 초 넘게 계속 받아야 잠든다 (지나가는 포졸 등불에는 대개 버틴다). 그동안은 졸면서도 싸운다 */
+      if (!dark) T.litT = (T.litT || 0) + dt; else T.litT = 0;
+      if (!dark && (T.sleep || T.litT >= CONFIG.tower.sleepDelay)) { if (!T.sleep) { T.sleep = true; T.sleepAt = S.t; E(S, 'towerSleep', { id: T.id, k: T.k }); } T.wakeT = 0; if (inWave) { S.log.sleepT += dt; T.sleepT += dt; } continue; }
+      if (T.sleep && dark) { T.wakeT += dt; if (inWave) S.log.sleepT += dt; if (T.wakeT < CONFIG.tower.wakeDelay) continue; T.sleep = false; const bb = S.t - S.lastBurstT < 0.8; if (bb && inWave) { T.rage = CONFIG.tower.rage; T.cd = Math.min(T.cd, 0.1); S.log.wakeN = (S.log.wakeN || 0) + 1; } E(S, 'towerWake', { id: T.id, k: T.k, byBurst: bb }); }
       if (T.rage > 0) T.rage = Math.max(0, T.rage - dt);
-      const x0 = CX(T.cell), y0 = CY(T.cell), R = TOWERS[T.k].range[T.lv - 1] + SLK;
+      const x0 = CX(T.cell), y0 = CY(T.cell), R = TOWERS[T.k].range[T.lv - 1] + SLK + S.st.towerR;
       if (T.k === 'dart') {
         T.cd -= dt; if (T.cd > 0) continue;
         let best = null, bs = 1e9;
@@ -5308,7 +5326,7 @@ const Sim = (function () {
         let best = null, bn = 0;
         for (const L of S.lights) {
           if (!L.on || L.state === 'fuse' || L.kind === 'halo' || L.kind === 'beam') continue; const q = lightPos(S, L, P0); if (dist(x0, y0, q.x, q.y) > R) continue;
-          let n = 0; for (const e of S.en) { const r = enemyPos(S, e, P1); if (dist(q.x, q.y, r.x, r.y) <= CONFIG.blastR + SLK) n++; }
+          let n = 0; const bR = L.kind === 'fixed' ? CONFIG.fixedBlastR : CONFIG.blastR; for (const e of S.en) { const r = enemyPos(S, e, P1); if (dist(q.x, q.y, r.x, r.y) <= bR + SLK) n++; }
           if (n > bn) { bn = n; best = L; }
         }
         if (best) { const q = lightPos(S, best, P0); T.aim = Math.atan2(q.y - y0, q.x - x0); T.fire = 1; T.cd = TOWERS.spark.cd[T.lv - 1] * (T.rage > 0 ? CONFIG.tower.rageCd : 1); fire(S, 'ember', x0, y0, 'li', best.id, { root: S.nroot++, from: 'spark' }); E(S, 'towerFire', { id: T.id, k: 'spark' }); }
@@ -5370,23 +5388,7 @@ const Sim = (function () {
     F.mcd = Math.max(0, F.mcd - dt); F.dcd = Math.max(0, F.dcd - dt); F.stun = Math.max(0, F.stun - dt); F.inv = Math.max(0, F.inv - dt);
     if (F.pend && F.dcd <= 0 && F.stun <= 0 && !S.stop.on) { const p = F.pend; F.pend = null; shootNow(S, p.tt, p.id, true); }
     if (F.pendMove >= 0 && F.mcd <= 0 && F.stun <= 0) { const c = F.pendMove; F.pendMove = -1; if (c !== F.cell) act(S, { t: 'move', cell: c }); }   // 이동 쿨다운 중 누른 칸은 끝나면 간다(미리보기 = 실행)
-    const lit = !isDark(S, F.cell);
-    if (lit && !F.wasLit) { S.stat.foxLit++; const a = S.warnAge[F.cell]; if (a < S.stat.minFoxWarn) S.stat.minFoxWarn = a; if (a < CONFIG.fair.minWarn - 1e-3) S.stat.unwarned++; }
-    F.wasLit = lit;
-    if (S.phase === 'ending' || S.phase === 'over') return;
-    if (lit && F.inv <= 0) {
-      if (F.exp < 0) { F.exp = 0; F.expL = litBy(S, F.cell); E(S, 'exposed', { cell: F.cell, light: F.expL }); }
-      F.exp += dt;
-      if (F.exp >= CONFIG.exposeGrace) caught(S);
-    } else if (!lit && F.exp >= 0) {
-      const id = F.expL; F.exp = -1;
-      if (F.closeIds.indexOf(id) < 0) { F.closeIds.push(id); if (F.closeIds.length > 40) F.closeIds.shift(); addScore(S, CONFIG.score.close); addMoon(S, CONFIG.stop.gain.close); E(S, 'escaped', { cell: F.cell, close: true }); }
-      else E(S, 'escaped', { cell: F.cell, close: false });
-    }
-    /* 갇힘: 갈 수 있는 그림자 칸이 자기 칸뿐이고 곧 밝아짐 */
-    if (!lit && S.warn[F.cell] > 0 && S.t - F.trapT > CONFIG.trapCd) {
-      let n = 0; for (let i = 0; i < NN; i++) n += S.reach[i]; if (n <= 1) { F.trapT = S.t; E(S, 'trapped', { cell: F.cell }); }
-    }
+    /* 여우는 그림자 걸음·들킴이 없다(인형 세우기 + 등불 터뜨리기만) */
   }
   function litBy(S, c) { for (const L of S.lights) if (L.mask) for (let k = 0; k < L.mask.length; k++) if (L.mask[k] === c) return L.id; return -1; }
 
@@ -5434,26 +5436,11 @@ const Sim = (function () {
     if (a.t === 'tut') return tutAct(S, a);
     if (!playing(S)) return deny(S, 'over');
     switch (a.t) {
-      case 'move': {
-        const c = a.cell | 0;
-        if (F.stun > 0) return deny(S, 'stun');
-        if (c === F.cell) return deny(S, 'here');
-        if (c < 0 || c >= NN) return deny(S, 'out');
-        if (!S.D.walk[c]) return deny(S, S.D.water[c] ? 'water' : 'wall', { cell: c });
-        if (!isDark(S, c)) return deny(S, 'lit', { cell: c });
-        computeReach(S);
-        if (!S.reach[c]) return deny(S, 'cut', { cell: c });
-        if (F.mcd > 0) { F.pendMove = c; S.deny = 'cd'; return true; }
-        const path = shadowPath(S, c);
-        const from = F.cell; F.cell = c; F.mcd = CONFIG.stepCd; F.path = path; F.lastMove = S.t; S.reachKey = -1;
-        E(S, 'moved', { from, to: c, path, n: path ? path.length - 1 : 1 });
-        computeReach(S);
-        return true;
-      }
+      case 'move': return deny(S, 'nomove');   // 여우는 스스로 걷지 않는다
       case 'shoot': {
         const tt = a.tt === 'li' ? 'li' : 'en', id = a.id | 0;
         if (!targetPos(S, tt, id, P0)) return deny(S, 'gone');
-        if (F.stun > 0 && !S.stop.on) return deny(S, 'stun');
+        if (!foxCan(S, tt, id)) return deny(S, 'nolamp', { tt, id });
         if (S.stop.on) {
           if (S.stop.queue.length >= S.st.queueMax) return deny(S, 'full', { tt, id });
           if (!inRange(S, tt, id)) return deny(S, 'far', { tt, id });
@@ -5480,13 +5467,11 @@ const Sim = (function () {
         const c = a.cell | 0, k = a.k;
         if (!TOWERS[k]) return deny(S, 'kind');
         if (!S.st.towers[k]) return deny(S, 'locked');
-        if (S.D.kind[c] !== 'slot' || S.towers.some((T) => T.cell === c)) return deny(S, 'slot');
-        if (F.stun > 0) return deny(S, 'stun');
-        if (c !== F.cell) { computeReach(S); if (!isDark(S, c)) return deny(S, 'lit', { cell: c }); if (!S.reach[c]) return deny(S, 'cut', { cell: c }); }
+        if (!canBuild(S, c)) return deny(S, 'slot', { cell: c });
         const cost = TOWERS[k].cost[0];
         if (S.coins - cost < 1) return deny(S, 'poor');
         if (k === 'shade' && S.towers.filter((T) => T.k === 'shade').length >= CONFIG.tower.shadeCap) return deny(S, 'cap');
-        if (c !== F.cell) { const from = F.cell, path = shadowPath(S, c); F.cell = c; F.path = path; F.lastMove = S.t; S.reachKey = -1; E(S, 'moved', { from, to: c, path, n: path ? path.length - 1 : 1, build: true }); }
+        if (c !== F.cell) { const from = F.cell; F.cell = c; F.path = null; F.lastMove = S.t; S.reachKey = -1; E(S, 'moved', { from, to: c, path: null, n: 1, build: true }); }
         addCoins(S, -cost, 'spend');
         const T = { id: S.nid++, k, cell: c, lv: 1, paid: cost, sleep: false, wakeT: 0, rage: 0, cd: 0.3, st: 0, aim: -Math.PI / 2, fire: 0, sleepT: 0, sleepAt: 0 };
         S.towers.push(T); S.log.towers++;
@@ -5497,8 +5482,6 @@ const Sim = (function () {
       }
       case 'upgrade': case 'sell': {
         const T = S.towers.find((x) => x.id === (a.id | 0)); if (!T) return deny(S, 'gone');
-        if (F.stun > 0) return deny(S, 'stun');
-        if (T.cell !== F.cell) { computeReach(S); if (!isDark(S, T.cell)) return deny(S, 'lit', { cell: T.cell }); if (!S.reach[T.cell]) return deny(S, 'cut', { cell: T.cell }); }
         if (a.t === 'upgrade') {
           if (T.lv >= 3) return deny(S, 'max');
           const cost = TOWERS[T.k].cost[T.lv]; if (S.coins - cost < 1) return deny(S, 'poor');
@@ -5532,7 +5515,7 @@ const Sim = (function () {
       default: return false;
     }
   }
-  function moveTo(S, c) { const F = S.fox; if (F.cell === c) return; const from = F.cell, path = shadowPath(S, c); F.cell = c; F.path = path; F.lastMove = S.t; S.reachKey = -1; E(S, 'moved', { from, to: c, path, n: path ? path.length - 1 : 1 }); }
+  function moveTo(S, c) { const F = S.fox; if (F.cell === c) return; const from = F.cell, path = null; F.cell = c; F.path = path; F.lastMove = S.t; S.reachKey = -1; E(S, 'moved', { from, to: c, path, n: path ? path.length - 1 : 1 }); }
 
   /* 튜토리얼 조종기(Tut)가 상황을 만든다 — 규칙은 본 게임과 같다 */
   function tutAct(S, a) {
@@ -5826,86 +5809,68 @@ const Sim = (function () {
     }
     return out;
   }
-  return { init, act, step, clone, hash, isDark, targets, targetPos, enemyPos, lightPos, shadowPath, computeReach, litFull, enById, lightById, R10, enemyR };
+  return { init, act, step, clone, hash, isDark, targets, targetPos, enemyPos, lightPos, shadowPath, computeReach, litFull, enById, lightById, R10, enemyR, foxCan, canBuild };
 })();
 
 /* ---- dev/25_intent.js ---- */
 /* UMBRA FOX — dev/25_intent.js : 탭·클릭 해석 (순수). hover 미리보기·터치 말풍선·실제 실행·봇·테스트가 전부 이 결과만 쓴다 (DESIGN §9.2).
    Intent.resolve(S, fx, fy, dev, o) — fx, fy = 칸 단위 실수 (칸 (cx,cy) = [cx−0.5, cx+0.5)), dev 'mouse'|'touch', o {menu:boolean}
-   → { kind:'move'|'shoot'|'queue'|'build'|'tower'|'close'|'deny', ok, reason, cell, tt, id, tx, ty, path:[칸], magnet, act:{Sim 행동}|null }
-   reason: lit cut wall water far full cd here out stun gone (ok:true 여도 'cd' = 쿨다운 끝나면 자동 발사) */
+   → { kind:'shoot'|'queue'|'build'|'tower'|'close'|'deny', ok, reason, cell, tt, id, tx, ty, path:null, magnet, act:{Sim 행동}|null }
+   여우는 걷지 않는다: 등불(축제 등불·배·적이 든 등불)을 누르면 비도로 터뜨리고, 길이 아닌 빈 칸을 누르면 인형을 세운다.
+   reason: path wall water full cd out gone nolamp (ok:true 여도 'cd' = 쿨다운 끝나면 자동 발사) */
 const Intent = (function () {
   const TB = [];
+  /* 여우 표적(등불) 중 가장 가까운 것. 등불 든 적 > 축제 등불 */
   function pickTarget(S, fx, fy, R) {
     const T = Sim.targets(S, TB); let best = null, bd = 1e9;
     for (const t of T) {
+      if (!(t.type === 'li' || t.pri === 3)) continue;
       const d = dist(fx, fy, t.x, t.y); if (d > R) continue;
-      const score = d - t.pri * 0.02;   // 거리가 거의 같으면 등불 든 적 > 축제 등불 > 어둠 속 적
+      const score = d - t.pri * 0.02;
       if (score < bd) { bd = score; best = t; }
     }
     return best;
   }
+  function enemyAt(S, fx, fy, R) { for (const t of Sim.targets(S, TB)) if (t.type === 'en' && dist(fx, fy, t.x, t.y) <= R) return t; return null; }
   function shootRes(S, t, r) {
-    const F = S.fox, fx0 = CX(F.cell), fy0 = CY(F.cell);
+    const F = S.fox;
     r.tt = t.type; r.id = t.id; r.tx = t.x; r.ty = t.y; r.cell = I(clamp(Math.floor(t.x + 0.5), 0, N - 1), clamp(Math.floor(t.y + 0.5), 0, N - 1));
     r.kind = S.stop.on ? 'queue' : 'shoot'; r.path = [F.cell];
-    r.range = S.st.range; r.dist = dist(fx0, fy0, t.x, t.y);
-    if (r.dist > S.st.range + CONFIG.slack) { r.reason = 'far'; r.ok = false; return r; }
     if (S.stop.on && S.stop.queue.length >= S.st.queueMax) { r.reason = 'full'; r.ok = false; return r; }
-    if (!S.stop.on && F.stun > 0) { r.reason = 'stun'; r.ok = false; return r; }
     if (!S.stop.on && F.dcd > 0) { if (F.dcd > 0.5) { r.reason = 'cd'; r.ok = false; return r; } r.reason = 'cd'; }
     r.ok = true; r.act = { t: 'shoot', tt: t.type, id: t.id };
     return r;
   }
-  /* 칸 하나의 뜻 (자석 없이) */
+  /* 칸 하나의 뜻 */
   function cellRes(S, c, r) {
-    const D = S.D, F = S.fox, tower = S.towers.find((T) => T.cell === c);
+    const D = S.D, tower = S.towers.find((T) => T.cell === c);
     r.cell = c; r.tx = CX(c); r.ty = CY(c);
-    if (!D.walk[c]) { r.reason = D.water[c] ? 'water' : 'wall'; return false; }
-    const here = c === F.cell, dark = Sim.isDark(S, c), reach = here || S.reach[c] === 1;
-    if (tower || D.kind[c] === 'slot') {
-      r.kind = tower ? 'tower' : 'build'; r.id = tower ? tower.id : -1;
-      if (F.stun > 0) { r.reason = 'stun'; r.kind = 'deny'; return false; }
-      if (!here && !dark) { r.reason = 'lit'; r.kind = 'deny'; return false; }
-      if (!reach) { r.reason = 'cut'; r.kind = 'deny'; return false; }
-      r.path = here ? [c] : Sim.shadowPath(S, c); r.ok = true; return true;
-    }
-    if (here) { r.reason = 'here'; return false; }
-    if (!dark) { r.reason = 'lit'; return false; }
-    if (!reach) { r.reason = 'cut'; return false; }
-    if (F.stun > 0) { r.reason = 'stun'; return false; }
-    r.kind = 'move'; r.path = Sim.shadowPath(S, c); r.ok = true; r.act = { t: 'move', cell: c }; if (F.mcd > 0) r.reason = 'cd'; return true;
+    if (tower) { r.kind = 'tower'; r.id = tower.id; r.ok = true; r.path = null; return true; }
+    if (D.build[c]) { r.kind = 'build'; r.id = -1; r.ok = true; r.path = null; return true; }
+    r.reason = D.water[c] ? 'water' : !D.walk[c] ? 'wall' : 'path';
+    return false;
   }
   function resolve(S, fx, fy, dev, o) {
     const r = { kind: 'deny', ok: false, reason: null, cell: -1, tt: null, id: -1, tx: fx, ty: fy, path: null, magnet: false, act: null, x: fx, y: fy };
     if (!S || !isNum(fx) || !isNum(fy)) { r.reason = 'out'; return r; }
     dev = dev === 'touch' ? 'touch' : 'mouse';
     const cx = Math.floor(fx + 0.5), cy = Math.floor(fy + 0.5), inMap = cx >= 0 && cy >= 0 && cx < N && cy < N;
-    /* 2: 메뉴가 열려 있고 지도의 다른 곳 → 닫기만 */
+    /* 1: 메뉴가 열려 있고 지도의 다른 곳 → 닫기만 */
     if (o && o.menu) { r.kind = 'close'; r.ok = true; r.cell = inMap ? I(cx, cy) : -1; return r; }
-    /* 3: 표적 중심이 hitR 안 → 사격 */
+    /* 2: 등불 중심이 hitR 안 → 터뜨리기 */
     let t = pickTarget(S, fx, fy, CONFIG.hitR);
     if (t) return shootRes(S, t, r);
-    /* 4·5·6: 누른 칸 */
+    /* 3: 누른 칸 (인형 · 빈 칸) */
     if (inMap) {
       const c = I(cx, cy), probe = {};
       if (cellRes(S, c, probe)) return Object.assign(r, probe);
       r.reason = probe.reason; r.cell = c; r.tx = CX(c); r.ty = CY(c);
-      if (probe.kind === 'deny' && (probe.reason === 'lit' || probe.reason === 'cut') && (S.D.kind[c] === 'slot' || S.towers.some((T) => T.cell === c))) { r.reason = probe.reason; }
     } else r.reason = 'out';
-    /* 7: 자석 사격 */
+    /* 4: 자석 (가까운 등불) */
     t = pickTarget(S, fx, fy, CONFIG.magnetShot[dev]);
     if (t) { shootRes(S, t, r); r.magnet = true; return r; }
-    /* 8: 자석 칸 (갈 수 있는 그림자 칸·자리) */
-    const R = CONFIG.magnetCell[dev]; let best = -1, bd = 1e9;
-    for (let y = Math.max(0, Math.floor(fy - R)); y <= Math.min(N - 1, Math.ceil(fy + R)); y++)
-      for (let x = Math.max(0, Math.floor(fx - R)); x <= Math.min(N - 1, Math.ceil(fx + R)); x++) {
-        const c = I(x, y); if (inMap && c === I(cx, cy)) continue;
-        const d = dist(fx, fy, x, y); if (d > R || d >= bd) continue;
-        const probe = {}; if (cellRes(S, c, probe)) { best = c; bd = d; }
-      }
-    if (best >= 0) { const probe = {}; cellRes(S, best, probe); Object.assign(r, probe); r.magnet = true; r.reason = null; return r; }
-    /* 9: 거절 */
+    /* 5: 등불 없는 적을 누름 → 인형이 잡는다는 안내 */
+    if (enemyAt(S, fx, fy, CONFIG.magnetShot[dev])) r.reason = 'nolamp';
     r.kind = 'deny'; r.ok = false; if (!r.reason) r.reason = 'out';
     return r;
   }
@@ -5934,29 +5899,17 @@ const Bot = (function () {
   function make(name, seed) { return { name, P: POL[name] === undefined ? H : POL[name], o: { rs: (seed | 0) ^ 0x2545f491 }, next: 0, job: null, stopPlan: null, kinds: 0 }; }
   const TB = [];
   function nearChest(S, e) { return e.fly ? 99 : (e.dir > 0 ? e.path.length - 1 - e.at - e.u : 40 + e.at); }
-  function inRange(S, x, y) { return dist(CX(S.fox.cell), CY(S.fox.cell), x, y) <= S.st.range; }
+  const isLamp = (t) => t.type === 'li' || t.pri === 3;
   /* 등불 하나를 터뜨렸을 때 맞을 적 수 (연쇄 한 단계까지 대략) */
   function lanternValue(S, t) {
     let n = 0; const P = {};
-    for (const e of S.en) { Sim.enemyPos(S, e, P); if (dist(P.x, P.y, t.x, t.y) <= CONFIG.blastR) n += e.loot > 0 ? 3 : 1; }
+    const bR = t.type === 'li' && t.k === 'fixed' ? CONFIG.fixedBlastR : CONFIG.blastR;
+    for (const e of S.en) { Sim.enemyPos(S, e, P); if (dist(P.x, P.y, t.x, t.y) <= bR) n += e.loot > 0 ? 3 : 1; }
     for (const L of S.lights) {
       if (!L.on || L.kind === 'halo' || L.kind === 'beam' || L.id === t.lid) continue; const q = Sim.lightPos(S, L, {});
-      if (dist(q.x, q.y, t.x, t.y) <= S.st.chainR) for (const e of S.en) { Sim.enemyPos(S, e, P); if (dist(P.x, P.y, q.x, q.y) <= CONFIG.blastR) n += 0.6; }
+      if (dist(q.x, q.y, t.x, t.y) <= S.st.chainR) for (const e of S.en) { Sim.enemyPos(S, e, P); if (dist(P.x, P.y, q.x, q.y) <= (L.kind === 'fixed' ? CONFIG.fixedBlastR : CONFIG.blastR)) n += 0.6; }
     }
     return n;
-  }
-  function safeCell(S, avoidWarn) {
-    const F = S.fox; let best = -1, bs = -1e9; const P = {};
-    let cx = CX(S.D.chest), cy = CY(S.D.chest), k = 1;
-    for (const e of S.en) { Sim.enemyPos(S, e, P); cx += P.x; cy += P.y; k++; } cx /= k; cy /= k;
-    for (let i = 0; i < NN; i++) {
-      if (!S.reach[i] || i === F.cell) continue; if (avoidWarn && S.pend[i] > 0) continue;
-      let sc = -dist(CX(i), CY(i), cx, cy) * 0.6;
-      if (S.pend[i] > 0) sc -= 20;
-      for (const L of S.lights) if (L.on && L.kind !== 'fixed') { const q = Sim.lightPos(S, L, P); const d = dist(CX(i), CY(i), q.x, q.y); if (d < L.r10 / 10 + 1.2) sc -= 3; }
-      if (sc > bs) { bs = sc; best = i; }
-    }
-    return best;
   }
   function slotScore(S, c, ew) {
     ew = ew == null ? 6 : ew;
@@ -5971,7 +5924,6 @@ const Bot = (function () {
     const sleepers = S.towers.filter((x) => x.sleep && x.k !== 'shade'); if (!sleepers.length) return null;
     let best = null, bv = 0;
     for (const t of T) {
-      if (!inRange(S, t.x, t.y)) continue;
       let L = null; if (t.type === 'li') L = Sim.lightById(S, t.id); else { const e = Sim.enById(S, t.id); if (e && e.L && e.L.on && e.L.kind !== 'halo' && !e.shield) L = e.L; }
       if (!L || !L.on || !L.mask) continue;
       let v = 0; for (const x of sleepers) for (let k = 0; k < L.mask.length; k++) if (L.mask[k] === x.cell) { v += 1 + x.lv; break; }
@@ -5980,61 +5932,36 @@ const Bot = (function () {
     return best;
   }
   function maxSteal(S) { let m = 10; for (const it of S.sched) m = Math.max(m, ENEMIES[it.k].boss ? 30 : ENEMIES[it.k].steal); return m; }
-  /* 사람형: 다음에 할 일 하나 (실행은 지연 뒤) */
+  /* 사람형: 다음에 할 일 하나 (실행은 지연 뒤). 여우는 걷지 않는다 — 등불 터뜨리기·인형 세우기·올리기만 */
   function decide(b, S) {
-    const P = b.P, F = S.fox;
-    if (F.stun > 0) return null;
-    /* ① 위험 */
-    if (P.move && (S.warn[F.cell] > 0 || F.exp >= 0)) { const c = safeCell(S, true); if (c >= 0) return { kind: 'move', cell: c, danger: true }; }
+    const P = b.P;
     const T = Sim.targets(S, TB).slice();
     /* 시간 멈춤 계획 */
     if (P.stop && !S.stop.on && S.stop.moon >= 40) {
-      const good = []; for (const t of T) if (t.type === 'li' || (t.type === 'en' && t.pri === 3)) { if (!inRange(S, t.x, t.y)) continue; t.lid = t.type === 'li' ? t.id : -1; const v = lanternValue(S, t); if (v >= 1) good.push({ t, v }); }
+      const good = []; for (const t of T) if (isLamp(t)) { t.lid = t.type === 'li' ? t.id : -1; const v = lanternValue(S, t); if (v >= 1) good.push({ t, v }); }
       if (good.length >= 3) { good.sort((a, c) => c.v - a.v); return { kind: 'stop', list: good.slice(0, S.st.queueMax).map((g) => g.t) }; }
     }
-    /* ② 자루 든 적 */
-    for (const t of T) if (t.type === 'en') { const e = Sim.enById(S, t.id); if (e && e.loot > 0 && inRange(S, t.x, t.y)) return { kind: 'shoot', t }; }
-    /* ②' 잠든 인형 깨우기: 인형 칸을 밝히는 켜진 등불(축제 등불·적 등불) 중 사거리 안 하나를 쏜다 */
+    /* ② 자루 든 적이 등불을 들었으면 터뜨려 어둡게 (인형이 잡게) */
+    for (const t of T) if (t.type === 'en' && t.pri === 3) { const e = Sim.enById(S, t.id); if (e && e.loot > 0 && !e.shield) return { kind: 'shoot', t }; }
+    /* ②' 잠든 인형 깨우기: 인형 칸을 밝히는 켜진 등불을 터뜨린다 */
     if (P.wake && S.phase === 'wave') { const w = wakeShot(S, T); if (w) return { kind: 'shoot', t: w }; }
     /* ④ 인형 (준비 시간 또는 여유가 많을 때) */
     if (P.tower && (S.phase === 'build' || S.coins > 140)) {
-      const reserve = P.greedy ? 1 : Math.ceil(maxSteal(S) * 1.5);
+      const reserve = P.greedy || !S.towers.length ? 1 : Math.ceil(maxSteal(S) * 1.5);   // 첫 인형은 바로
       const kinds = ['dart']; if (S.st.towers.spark && S.towers.length >= 2) kinds.unshift('spark'); if (S.st.towers.net && S.towers.length >= 1) kinds.push('net');
       const k = kinds[b.kinds++ % kinds.length], cost = TOWERS[k].cost[0];
       if (S.coins - cost >= reserve) {
         let best = -1, bs = -1e9;
-        for (const c of S.D.slots) { if (S.towers.some((x) => x.cell === c)) continue; if (c !== F.cell && (!S.reach[c] || !Sim.isDark(S, c))) continue; const sc = slotScore(S, c, P.expo); if (sc > bs) { bs = sc; best = c; } }
+        for (const c of S.D.buildList) { if (!Sim.canBuild(S, c)) continue; const sc = slotScore(S, c, P.expo); if (sc > bs) { bs = sc; best = c; } }
         if (best >= 0 && bs > 2) return { kind: 'build', cell: best, k };
-        const up = S.towers.filter((x) => x.lv < 3 && (x.cell === F.cell || S.reach[x.cell]) && S.coins - TOWERS[x.k].cost[x.lv] >= reserve)[0];
+        const up = S.towers.filter((x) => x.lv < 3 && S.coins - TOWERS[x.k].cost[x.lv] >= reserve)[0];
         if (up) return { kind: 'upgrade', id: up.id };
       }
     }
     /* ③ 값진 등불 */
     let bt = null, bv = 1.5;
-    for (const t of T) { if (!(t.type === 'li' || t.pri === 3) || !inRange(S, t.x, t.y)) continue; t.lid = t.type === 'li' ? t.id : -1; const v = lanternValue(S, t); if (v > bv) { bv = v; bt = t; } }
+    for (const t of T) { if (!isLamp(t)) continue; t.lid = t.type === 'li' ? t.id : -1; const v = lanternValue(S, t); if (v > bv) { bv = v; bt = t; } }
     if (bt && S.phase === 'wave') return { kind: 'shoot', t: bt };
-    /* ⑥ 궤짝에 가장 가까운 적 */
-    let be = null, bd = 1e9;
-    for (const t of T) {
-      if (t.type !== 'en') continue; const e = Sim.enById(S, t.id); if (!e) continue;
-      if (e.shield && e.lamp === 'on') continue;
-      const d = nearChest(S, e); if (inRange(S, t.x, t.y) && d < bd) { bd = d; be = t; }
-    }
-    if (be) return { kind: 'shoot', t: be };
-    /* ⑤ 표적 쪽으로 */
-    if (P.move && S.en.length && S.t - F.lastMove > 1.2) {
-      let tgt = null, td = 1e9; const Q = {};
-      for (const e of S.en) { if (e.shield && e.lamp === 'on') continue; const d = nearChest(S, e); if (d < td) { td = d; tgt = Sim.enemyPos(S, e, Q); } }
-      if (tgt) {
-        let best = -1, bs = 1e9;
-        for (let i = 0; i < NN; i++) {
-          if (!S.reach[i] || S.pend[i] > 0) continue; const d = dist(CX(i), CY(i), tgt.x, tgt.y);
-          if (d > S.st.range - 0.3) continue; let pen = 0; for (const L of S.lights) if (L.on && (L.kind === 'carry' || L.kind === 'boss' || L.kind === 'halo')) { const q = Sim.lightPos(S, L, Q); if (dist(CX(i), CY(i), q.x, q.y) < L.r10 / 10 + 1.0) pen += 4; }
-          const sc = Math.abs(d - 2.5) + pen; if (sc < bs) { bs = sc; best = i; }
-        }
-        if (best >= 0 && best !== F.cell) return { kind: 'move', cell: best };
-      }
-    }
     if (S.phase === 'build' && S.phaseT > 3 && S.towers.length >= 1 && rnd(b.o) < 0.3) return { kind: 'call' };
     return null;
   }
@@ -6044,18 +5971,15 @@ const Bot = (function () {
     if (j.kind === 'call') return act({ t: 'call' });
     if (j.kind === 'build') return act({ t: 'build', cell: j.cell, k: j.k });
     if (j.kind === 'upgrade') return act({ t: 'upgrade', id: j.id });
-    let x, y;
-    if (j.kind === 'move') { x = CX(j.cell); y = CY(j.cell); }
-    else { const p = Sim.targetPos(S, j.t.type, j.t.id, {}); if (!p) return false; x = p.x; y = p.y; }
+    const p = Sim.targetPos(S, j.t.type, j.t.id, {}); if (!p) return false; let x = p.x, y = p.y;
     if (P.miss && rnd(b.o) < P.miss) { x += rndR(b.o, -0.8, 0.8); y += rndR(b.o, -0.8, 0.8); }
     const r = Intent.resolve(S, x, y, 'touch', null);
-    return r.act ? act(r.act) : false;
+    return r.act && r.kind !== 'build' ? act(r.act) : false;
   }
   function randomAct(b, S, act) {
-    const o = b.o, kind = rndI(o, 3);
+    const o = b.o, kind = rndI(o, 2);
     if (kind === 0) { const T = Sim.targets(S, TB); if (T.length) { const t = T[rndI(o, T.length)]; const r = Intent.resolve(S, t.x, t.y, 'touch', null); if (r.act) act(r.act); } }
-    else if (kind === 1) { const c = rndI(o, NN); if (S.reach[c]) act({ t: 'move', cell: c }); }
-    else { const c = S.D.slots[rndI(o, S.D.slots.length)]; act({ t: 'build', cell: c, k: TOWER_KINDS[rndI(o, 4)] }); }
+    else { const L = S.D.buildList, c = L[rndI(o, L.length)]; act({ t: 'build', cell: c, k: TOWER_KINDS[rndI(o, 4)] }); }
   }
   function tick(b, S, act) {
     const P = b.P; if (!P || S.over) return;
@@ -6917,11 +6841,12 @@ const View = (function () {
   function drawMarks(S, rt, flash) {
     const pv = Input.preview, D = S.D;
     /* 준비 시간·세우기 메뉴: 빈 자리 펄스 */
-    if (S.phase === 'build' || UI.menu) for (const c of D.slots) if (!S.towers.some((T) => T.cell === c)) Vfx.cellMark(ctx, CX(c) * C + C / 2, CY(c) * C + C / 2, rt, { kind: 'slot', c: C, k: 1, alpha: S.reach[c] || c === S.fox.cell ? 0.9 : 0.35, flash: flash * 0.5, ok: !!S.reach[c] });
+    /* 준비 시간: 인형을 세울 수 있는 빈 칸(길 옆 두 칸 안)을 옅게 */
+    if (S.phase === 'build' && !UI.menu) for (const c of D.buildList) if (D.nearPath[c] && !S.towers.some((T) => T.cell === c)) Vfx.cellMark(ctx, CX(c) * C + C / 2, CY(c) * C + C / 2, rt, { kind: 'slot', c: C, k: 1, alpha: 0.32, flash: flash * 0.5, ok: true });
     /* 고른 인형 사거리 / 세우기 미리보기 */
     if (UI.menu) {
       const mm = UI.menu, k = mm.tower ? mm.tower.k : (mm.hoverK || null), lv = mm.tower ? mm.tower.lv : 1;
-      if (k) { const mask = rangeMask(mm.cell, k === 'shade' ? TOWERS.shade.range[lv - 1] : TOWERS[k].range[lv - 1]); Vfx.cells(ctx, mask, rt, { kind: k === 'shade' ? 'shade' : mm.tower ? 'range' : 'preview', c: C, alpha: 0.8, flash }); }
+      if (k) { const mask = rangeMask(mm.cell, k === 'shade' ? TOWERS.shade.range[lv - 1] : TOWERS[k].range[lv - 1] + S.st.towerR); Vfx.cells(ctx, mask, rt, { kind: k === 'shade' ? 'shade' : mm.tower ? 'range' : 'preview', c: C, alpha: 0.8, flash }); }
       Vfx.cellMark(ctx, CX(mm.cell) * C + C / 2, CY(mm.cell) * C + C / 2, rt, { kind: 'select', c: C, k: 1, alpha: 1, flash });
     }
     /* 미리보기 (마우스 hover / 터치) */
@@ -6930,12 +6855,12 @@ const View = (function () {
       const kind = r.kind === 'move' ? 'move' : r.kind === 'shoot' || r.kind === 'queue' ? 'shoot' : r.kind === 'build' || r.kind === 'tower' ? 'build' : 'deny';
       const tx = (r.tx != null ? r.tx : CX(r.cell)) * C + C / 2, ty = (r.ty != null ? r.ty : CY(r.cell)) * C + C / 2;
       if (r.kind === 'move' && r.path && r.path.length > 1) { const n = Math.min(32, r.path.length); for (let j = 0; j < n; j++) { PTS[j * 2] = CX(r.path[j]) * C + C / 2; PTS[j * 2 + 1] = CY(r.path[j]) * C + C / 2; } Vfx.path(ctx, PTS, n, rt, { kind: 'walk', ok: true, alpha: 0.9 }); }
-      if (r.kind === 'shoot' || r.kind === 'queue' || (r.kind === 'deny' && (r.reason === 'far' || r.reason === 'full'))) {
+      if (r.kind === 'shoot' || r.kind === 'queue' || (r.kind === 'deny' && r.reason === 'full')) {
         PTS[0] = fx0; PTS[1] = fy0; PTS[2] = tx; PTS[3] = ty; Vfx.path(ctx, PTS, 2, rt, { kind: 'aim', ok: r.ok, alpha: 0.9, r: 10 });
-        Vfx.ring(ctx, fx0, fy0, (rt * 0.5) % 1, { kind: 'range', r0: S.st.range * C, r1: S.st.range * C, width: 3, alpha: r.ok ? 0.5 : 0.9, hold: true, flash });
+        if (r.ok) { const Lk = r.tt === 'li' ? Sim.lightById(S, r.id) : null, bR = Lk && Lk.kind === 'fixed' ? CONFIG.fixedBlastR : CONFIG.blastR; Vfx.ring(ctx, tx, ty, (rt * 0.5) % 1, { kind: 'range', r0: bR * C, r1: bR * C, width: 2, alpha: 0.45, hold: true, flash }); }   // 폭발 범위 미리보기
       }
       if (r.magnet && pv.mx != null) { PTS[0] = pv.mx * C + C / 2; PTS[1] = pv.my * C + C / 2; PTS[2] = tx; PTS[3] = ty; Vfx.path(ctx, PTS, 2, rt, { kind: 'magnet', ok: r.ok, alpha: 0.7 }); }
-      if (r.kind === 'build' && r.cell >= 0) Vfx.cells(ctx, rangeMask(r.cell, TOWERS.dart.range[0]), rt, { kind: 'preview', c: C, alpha: 0.5, flash });
+      if (r.kind === 'build' && r.cell >= 0) Vfx.cells(ctx, rangeMask(r.cell, TOWERS.dart.range[0] + S.st.towerR), rt, { kind: 'preview', c: C, alpha: 0.5, flash });
       const rr = r.kind === 'shoot' || r.kind === 'queue' ? 0.55 * C : 0;
       Vfx.cellMark(ctx, tx, ty, rt, { kind: pv.touch ? 'hover' : kind, c: C, r: pv.touch ? 1.1 * C : rr, k: 1, alpha: 1, flash, ok: r.ok });
       if (pv.touch) Vfx.cellMark(ctx, tx, ty, rt, { kind, c: C, r: rr, k: 1, alpha: 1, flash, ok: r.ok });
@@ -6947,9 +6872,6 @@ const View = (function () {
     /* 튜토리얼 표시 */
     if (Tut.mark != null && Tut.mark >= 0) Vfx.cellMark(ctx, CX(Tut.mark) * C + C / 2, CY(Tut.mark) * C + C / 2, rt, { kind: 'tut', c: C, k: 1, alpha: 1, flash });
     /* 여우 조임 고리 */
-    const F = S.fox, fw = S.warn[F.cell];
-    if (F.exp >= 0) Vfx.ring(ctx, fox.x, fox.y, clamp01(F.exp / CONFIG.exposeGrace), { kind: 'expose', alpha: 1, flash });
-    else if (fw > 0) Vfx.ring(ctx, fox.x, fox.y, clamp01(1 - fw / S.st.warnLead), { kind: 'warn', alpha: 1, flash });
     /* 스님 후광 판정 고리 */
     for (const e of S.en) if (e.k === 'monk' && e.L && e.L.on) { const m = VM.get(e.id); if (m && m.x != null) Vfx.ring(ctx, m.x, m.y, (rt * 0.3) % 1, { kind: 'halo', r0: e.L.r10 / 10 * C, r1: e.L.r10 / 10 * C, width: 2, alpha: 0.6, hold: true, flash }); }
     /* 걸음 띠 */
@@ -6992,7 +6914,7 @@ const View = (function () {
     const anim = Game.towerAnim.get(T.id);
     b.state = anim && anim.t < anim.dur ? anim.kind : T.fire > 0 ? 'fire' : 'idle'; b.sp = anim && anim.t < anim.dur ? clamp01(anim.t / anim.dur) : T.fire > 0 ? clamp01(1 - T.fire) : 0;
     const cdMax = T.k === 'dart' ? TOWERS.dart.cd[T.lv - 1] : T.k === 'spark' ? TOWERS.spark.cd[T.lv - 1] : CONFIG.tower.netPulse;
-    b.cd = clamp01(1 - Math.max(0, T.cd) / cdMax); b.aimAng = T.aim; b.fire = clamp01(T.fire); b.range = T.k === 'shade' ? TOWERS.shade.range[T.lv - 1] : TOWERS[T.k].range[T.lv - 1];
+    b.cd = clamp01(1 - Math.max(0, T.cd) / cdMax); b.aimAng = T.aim; b.fire = clamp01(T.fire); b.range = T.k === 'shade' ? TOWERS.shade.range[T.lv - 1] : TOWERS[T.k].range[T.lv - 1] + Game.S.st.towerR;
     rng('V.awake', b.awake); rng('V.sp', b.sp);
     Art.drawTower(ctx, T.k, b);
     box('tower', x - 0.4 * C, y + 0.3 * C - C, 0.8 * C, C);
@@ -7052,7 +6974,7 @@ const View = (function () {
       else if (fox.cheer > 0) { st = 'cheer'; sp = clamp01(1 - fox.cheer); }
     }
     b.state = st; b.sp = sp; b.dir = fox.dir; b.face = fox.face; b.lit = litAt(F.cell);
-    b.exposed = F.exp >= 0 ? clamp01(F.exp / CONFIG.exposeGrace) : 0; b.warn = S.warn[F.cell] > 0 ? clamp01(1 - S.warn[F.cell] / S.st.warnLead) : 0;
+    b.exposed = 0; b.warn = 0;
     b.invuln = F.inv > 0; b.aim = Game.aimAng; b.queued = clamp(S.stop.queue.length, 0, 6);
     rng('V.exposed', b.exposed); rng('V.warn', b.warn); rng('V.stop', b.stop); rng('V.dt', b.dt); rng('V.queued', b.queued);
     return b;
@@ -7115,9 +7037,8 @@ const View = (function () {
       if (S.over && e.loot > 0) Vfx.pin(ctx, m.x, m.y, rt, { kind: 'loot', h: 1.2 * C, k: 1, alpha: 1, flash: fl });
       else if (Game.lastChance && e.loot > 0) Vfx.pin(ctx, m.x, m.y, rt, { kind: 'loot', h: 1.2 * C, k: 1, alpha: 1, flash: fl });
     }
-    for (const T of S.towers) { if (!T.sleep) continue; const x = CX(T.cell) * C + C / 2, y = CY(T.cell) * C + C / 2; Art.drawMark(ctx, 'sleep', x, y + 0.3 * C - C - 18, 24, rt, { k: 1, alpha: 1, flash: fl, reason: null }); }
+    for (const T of S.towers) { const dz = !T.sleep && T.k !== 'shade' && T.litT > 0 ? clamp01(T.litT / CONFIG.tower.sleepDelay) : 0; if (!T.sleep && dz <= 0) continue; const x = CX(T.cell) * C + C / 2, y = CY(T.cell) * C + C / 2; Art.drawMark(ctx, 'sleep', x, y + 0.3 * C - C - 18, 24, rt, { k: T.sleep ? 1 : dz, alpha: T.sleep ? 1 : 0.35 + 0.5 * dz, flash: fl, reason: null }); }
     const F = S.fox;
-    if (F.exp >= 0 || S.warn[F.cell] > 0) Art.drawMark(ctx, 'eye', fox.x, fox.y + 0.3 * C - 0.9 * C - 20, 26, rt, { k: F.exp >= 0 ? 1 : clamp01(1 - S.warn[F.cell] / S.st.warnLead), alpha: 1, flash: fl, reason: null });
     /* 줄 번호 */
     S.stop.queue.forEach((q, j) => { const p = Sim.targetPos(S, q.tt, q.id, P); if (p) F_(String(j + 1), p.x * C + C / 2, p.y * C + C / 2 - 0.75 * C, 26, PAL('uiAccent', '#9fe8ff'), { align: 'center', base: 'middle', mono: true, outline: PAL('dark', '#070818') }); });
     /* 안전한 칸 핀 (튜토리얼·예고 중 갇힘 직전) */
@@ -7716,9 +7637,9 @@ const UI = (function () {
       return;
     }
     if (S.phase === 'tut') {   // 연습 중: 남은 적 수 대신 연습 진행(가로 오른쪽 칸이 비지 않게, QA M2)
-      const ty0 = a.y + Math.max(pad, Math.min(a.h - 64, (safe('ins', () => Gui.inset('panel', a.w, a.h)) || { t: pad }).t)), n = Tut.on ? Tut.step + 1 : 8;
-      View.F(T('tutLabel') + '  ' + n + ' / 8', a.x + px, ty0, 22, PAL('uiAccent', '#9fe8ff'), { align: 'left', base: 'top', maxW: a.w - 2 * px });
-      safe('tutG', () => Gui.drawGauge(ctx, a.x + px, ty0 + 34, a.w - 2 * px, 12, Clock.ut, { kind: 'wave', k: clamp01(n / 8), k2: 0, low: false, pop: 0, seg: 8 }));
+      const ty0 = a.y + Math.max(pad, Math.min(a.h - 64, (safe('ins', () => Gui.inset('panel', a.w, a.h)) || { t: pad }).t)), nT = Tut.STEPS.length, n = Tut.on ? Tut.step + 1 : nT;
+      View.F(T('tutLabel') + '  ' + n + ' / ' + nT, a.x + px, ty0, 22, PAL('uiAccent', '#9fe8ff'), { align: 'left', base: 'top', maxW: a.w - 2 * px });
+      safe('tutG', () => Gui.drawGauge(ctx, a.x + px, ty0 + 34, a.w - 2 * px, 12, Clock.ut, { kind: 'wave', k: clamp01(n / nT), k2: 0, low: false, pop: 0, seg: nT }));
       return;
     }
     /* 웨이브 중: 남은 적·달빛 */
@@ -7953,27 +7874,23 @@ const Input = (function () {
    - 막히는 상태(표적이 사라짐·적이 지나감)면 상황을 다시 만든다. 오래 머뭇거리면 손·안내를 다시 보여 준다(NUDGE초마다). */
 const Tut = (function () {
   let on = false, step = -1, t = 0, sub = 0, mark = -1, hand = null, guardId = -1, info = {}, idle = 0;
-  const STEPS = ['T0', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'], MAIN = ['t0Move', 't1Lantern', 't2Guard', 't3Slot', 't4Sleep', 't5Hold', 't6Warn', 't7Chest'], NUDGE = 8;
+  const STEPS = ['T1', 'T3', 'T2', 'T4', 'T5', 'T7'], MAIN = ['t1Lantern', 't3Slot', 't2Guard', 't4Sleep', 't5Hold', 't7Chest'], NUDGE = 8;
   const S = () => Game.S;
   const op = (o) => Game.act(Object.assign({ t: 'tut' }, o));
   const say = (key, dur) => Msg.push(key, { pri: 2, sticky: !dur, dur: dur || 3, id: 'tut' });
   /* 손 위치는 그릴 때 계산한다(창 크기·회전이 바뀌어도 맞게): {cell} | {at:'stop'} | {at:'opt'} | {en:id} | {li:id} */
   function handAt(cell) { hand = cell < 0 ? null : { cell, pose: 'press' }; }
   function handTo(at, pose) { hand = { at, pose: pose || 'press' }; }
-  function darkCellNear(s, minD, maxD) {
-    const F = s.fox; let best = -1, bd = 1e9;
-    for (let i = 0; i < NN; i++) { if (!s.reach[i] || i === F.cell || s.D.pathCell[i]) continue; const d = dist(CX(i), CY(i), CX(F.cell), CY(F.cell)); if (d < minD || d > maxD) continue; if (s.warn[i] > 0) continue; if (d < bd) { bd = d; best = i; } }
-    return best;
-  }
   function start() { on = true; step = -1; next(); }
   function setupT1(s) {
     /* 사거리 안 켜진 축제 등불. 없으면 등불을 다시 켜고 여우를 가까운 그림자로 옮김 */
     let L = pickLantern(s);
-    if (!L) { if (!s.lights.some((x) => x.kind === 'fixed' && x.on)) op({ op: 'relight' }); const tgt = s.lights.find((x) => x.kind === 'fixed' && x.on); if (tgt) { const c = darkNear(s, tgt.cell, s.st.range - 0.5); if (c >= 0) op({ op: 'fox', cell: c }); } L = pickLantern(s); }
+    if (!L) { op({ op: 'relight' }); L = pickLantern(s); }
     mark = L ? L.cell : -1; handAt(mark); info.lid = L ? L.id : -1;
   }
-  function spawnT2(s) { const p = s.D.paths[0], k = nearPathIdx(s, p); guardId = op({ op: 'spawn', k: 'guard', at: Math.max(0, k - 4), spd: 0.7 }) | 0; }
-  function pickSlot(s) { const sl = s.D.slots.filter((c) => (s.reach[c] || c === s.fox.cell) && Sim.isDark(s, c) && !s.towers.some((T) => T.cell === c)).sort((a, b) => dist(CX(a), CY(a), CX(s.fox.cell), CY(s.fox.cell)) - dist(CX(b), CY(b), CX(s.fox.cell), CY(s.fox.cell)))[0]; return sl == null ? -1 : sl; }
+  function spawnT2(s) { const p = s.D.paths[0], T0 = s.towers[0], k = T0 ? nearIdx(p, T0.cell) : nearPathIdx(s, p); guardId = op({ op: 'spawn', k: 'guard', at: Math.max(0, k - 4), spd: 0.6 }) | 0; }
+  function nearIdx(p, cell) { let bi = 0, bd = 1e9; p.forEach((c, j) => { const d = dist(CX(c), CY(c), CX(cell), CY(cell)); if (d < bd) { bd = d; bi = j; } }); return bi; }
+  function pickSlot(s) { const p = s.D.paths[0]; let best = -1, bs = 1e9; for (const c of s.D.buildList) { if (!Sim.canBuild(s, c) || !Sim.isDark(s, c)) continue; const pd = pathD(s, c); if (pd > 1.01) continue; const sc = Math.abs(nearIdx(p, c) - 5); if (sc < bs) { bs = sc; best = c; } } return best; }
   function spawnT4(s) {
     const T0 = s.towers[0]; const p = s.D.paths[0]; let bi = 0, bd = 1e9; if (T0) p.forEach((c, j) => { const d = dist(CX(c), CY(c), CX(T0.cell), CY(T0.cell)); if (d < bd) { bd = d; bi = j; } });
     guardId = op({ op: 'spawn', k: 'guard', at: Math.max(0, bi - 3), spd: 0.6 }) | 0;
@@ -7981,33 +7898,22 @@ const Tut = (function () {
   function pathD(s, c) { let m = 1e9; for (const q of s.D.paths[0]) m = Math.min(m, dist(CX(q), CY(q), CX(c), CY(c))); return m; }
   function spawnT5(s) {
     /* 여우가 길에 붙어 있으면 포졸 등불(1.5칸)에 바로 들킨다 → 길에서 2.2~3.2칸 떨어진 그림자 칸으로(사거리 안) */
-    if (pathD(s, s.fox.cell) < 2.2) { let best = -1, bs = 1e9; for (let i = 0; i < NN; i++) { if (!s.D.walk[i] || !Sim.isDark(s, i) || s.D.pathCell[i]) continue; const d = pathD(s, i), sc = Math.abs(d - 2.6) + 0.1 * dist(CX(i), CY(i), CX(s.fox.cell), CY(s.fox.cell)); if (d >= 2.2 && d <= 3.2 && sc < bs) { bs = sc; best = i; } } if (best >= 0) op({ op: 'fox', cell: best }); }
     const p = s.D.paths[0], k = nearPathIdx(s, p); op({ op: 'spawn', k: 'guard', at: Math.max(0, k - 2), spd: 0.35 }); op({ op: 'spawn', k: 'guard', at: Math.max(0, k - 3), spd: 0.35 }); op({ op: 'moon', n: 100 }); }
-  function setupT6(s) {
-    /* 여우를 길 옆 그림자 칸에, 포졸을 세 칸 앞에서 → 곧 그 칸이 밝아진다(예고) */
-    op({ op: 'clear' });
-    const p = s.D.paths[0]; let set = false;
-    for (let j = 4; j < p.length - 2 && !set; j++) {
-      const pc = p[j]; for (const dd of DIRS) { const x = CX(pc) + dd[0], y = CY(pc) + dd[1]; if (x < 0 || y < 0 || x >= N || y >= N) continue; const c = I(x, y); if (!s.D.walk[c] || s.D.pathCell[c] || !Sim.isDark(s, c)) continue; op({ op: 'fox', cell: c }); guardId = op({ op: 'spawn', k: 'guard', at: j - 3, spd: 0.6 }) | 0; set = true; info.cell = c; info.threat = false; info.gone = 0; break; }
-    }
-  }
   function next() {
     step++; t = 0; sub = 0; mark = -1; hand = null; info = {}; idle = 0; Msg.clear();   // 앞 단계의 경고(들킴 등)가 새 단계 안내를 덮지 않게
     const s = S(); if (!s) return;
     Sound.play(step > 0 ? 'tutorialStep' : 'uiClick');
     switch (STEPS[step]) {
-      case 'T0': { const c = darkCellNear(s, 2, 4); mark = c; handAt(c); say('t0Move'); break; }
       case 'T1': setupT1(s); say('t1Lantern'); break;
       case 'T2': spawnT2(s); say('t2Guard'); break;
       case 'T3': op({ op: 'coins', n: 200 }); mark = pickSlot(s); handAt(mark); say('t3Slot'); break;
       case 'T4': { op({ op: 'relight' }); const T0 = s.towers[0]; if (T0) mark = T0.cell; spawnT4(s); say('t4Sleep'); break; }
       case 'T5': op({ op: 'clear' }); spawnT5(s); handTo('stop', 'hold'); say('t5Hold'); break;
-      case 'T6': setupT6(s); say('t6Warn'); break;
       case 'T7': { op({ op: 'clear' }); say('t7Chest', 3); Game.hudPulse = 1.5; break; }   // T6 포졸이 남아 T7 에 들킴 안내가 끼던 것
       default: finish(false);
     }
   }
-  function pickLantern(s) { let best = null, bd = 1e9; for (const L of s.lights) { if (L.kind !== 'fixed' || !L.on) continue; const d = dist(CX(L.cell), CY(L.cell), CX(s.fox.cell), CY(s.fox.cell)); if (d <= s.st.range && d < bd) { bd = d; best = L; } } return best; }
+  function pickLantern(s) { let best = null, bd = 1e9; for (const L of s.lights) { if (L.kind !== 'fixed' || !L.on) continue; const d = dist(CX(L.cell), CY(L.cell), CX(s.fox.cell), CY(s.fox.cell)); if (d < bd) { bd = d; best = L; } } return best; }
   function darkNear(s, cell, r) { let best = -1, bd = 1e9; for (let i = 0; i < NN; i++) { if (!s.D.walk[i] || !Sim.isDark(s, i)) continue; const d = dist(CX(i), CY(i), CX(cell), CY(cell)); if (d <= r && d < bd && d >= 1) { bd = d; best = i; } } return best; }
   function nearPathIdx(s, p) { let bi = 0, bd = 1e9; p.forEach((c, j) => { const d = dist(CX(c), CY(c), CX(s.fox.cell), CY(s.fox.cell)); if (d < bd) { bd = d; bi = j; } }); return bi; }
   /* 인형 칸을 밝히는 켜진 광원(적 등불 우선) */
@@ -8023,9 +7929,8 @@ const Tut = (function () {
   function onEvent(e) {
     if (!on) return;
     const s = S(), st = STEPS[step];
-    if (st === 'T0') { if (e.e === 'moved') next(); else if (e.e === 'denied' && e.why === 'lit') say('t0Lit'); }
-    else if (st === 'T1') { if (e.e === 'burst' && e.kind === 'fixed' && sub === 0) { say('t1Dark', 1.2); sub = 1; t = 0; mark = -1; hand = null; } }
-    else if (st === 'T2') { if (e.e === 'burst' && e.kind === 'carry' && e.owner === guardId) { say('t2Again'); mark = -1; hand = null; idle = 0; } else if (e.e === 'kill') next(); }
+    if (st === 'T1') { if (e.e === 'burst' && e.kind === 'fixed' && sub === 0) { say('t1Dark', 1.2); sub = 1; t = 0; mark = -1; hand = null; } }
+    else if (st === 'T2') { if (e.e === 'burst' && e.kind === 'carry' && e.owner === guardId) { say('t2Again'); mark = -1; hand = null; idle = 0; } else if (e.e === 'kill' && e.id === guardId) next(); }
     else if (st === 'T3') { if (e.e === 'built') next(); }
     else if (st === 'T4') {
       if (e.e === 'towerSleep') { sub = 1; say('t4Sleep'); idle = NUDGE; }   // 곧바로 손을 등불 위에
@@ -8038,7 +7943,6 @@ const Tut = (function () {
       else if (e.e === 'stopOff') { if (e.n >= 2) { sub = 3; t = 0; } else if (!e.n) { op({ op: 'moon', n: 100 }); say('t5Hold'); handTo('stop', 'hold'); } }
       else if (e.e === 'comboUp' && e.combo >= 2 && sub < 3) { sub = 3; t = 0; }
     }
-    else if (st === 'T6') { if (e.e === 'escaped' && sub === 0) { sub = 3; t = 0; say('t6Good', 1.4); } else if (e.e === 'caught') { say('t6Caught'); sub = 1; t = 0; } }
   }
   function update(dt) {
     if (!on) return;
@@ -8047,26 +7951,17 @@ const Tut = (function () {
     if (st === 'T1' && sub === 1 && t > 1.2) { next(); return; }
     if (st === 'T4' && sub >= 2 && t > 1.4) { next(); return; }
     if (st === 'T5' && sub === 3 && t > 0.8) { next(); return; }
-    if (st === 'T6' && sub === 1 && t > 1.6) { step--; next(); return; }
-    if (st === 'T6' && sub === 3 && t > 1.2) { next(); return; }
     if (st === 'T7' && t > 3) { finish(false); return; }
     /* 상황 다시 만들기 (막힘 방지 — 단계는 넘기지 않는다) */
     const alive = (id) => s.en.some((x) => x.id === id && x.state !== 'die');
     if (st === 'T1' && sub === 0 && (info.lid < 0 || !s.lights.some((L) => L.id === info.lid && (L.on || L.state === 'fuse')))) setupT1(s);
     if (st === 'T2' && !alive(guardId) && t > 0.5) { spawnT2(s); say('t2Guard'); }
-    if (st === 'T3' && !UI.menu && (mark < 0 || !Sim.isDark(s, mark) || !(s.reach[mark] || mark === s.fox.cell)) && (idle | 0) !== ((idle - dt) | 0)) { mark = pickSlot(s); if (mark < 0) { const c = s.D.slots.find((q) => Sim.isDark(s, q) && !s.towers.some((T) => T.cell === q)); if (c != null) { op({ op: 'fox', cell: c }); mark = c; } } handAt(mark); }
+    if (st === 'T2' && !s.towers.length) { step -= 2; next(); return; }   // 인형을 팔아 버렸으면 세우기부터
+    if (st === 'T3' && !UI.menu && (mark < 0 || !Sim.canBuild(s, mark)) && (idle | 0) !== ((idle - dt) | 0)) { mark = pickSlot(s); handAt(mark); }
     if (st === 'T4' && sub < 2 && !alive(guardId) && t > 0.5) spawnT4(s);
     if (st === 'T5' && sub < 3 && !s.en.length && !s.stop.on && t > 0.5) { spawnT5(s); say('t5Hold'); handTo('stop', 'hold'); }
-    if (st === 'T6' && sub === 0) {
-      if (info.cell != null && (s.warn[info.cell] > 0 || s.lit[info.cell])) info.threat = true;
-      /* 예고를 보고 미리 피함 = 인정: 위협이 생긴 뒤 여우가 원래 칸을 떠나 그림자(예고 없음)에 있으면 */
-      if (info.threat && s.fox.cell !== info.cell && Sim.isDark(s, s.fox.cell) && !(s.warn[s.fox.cell] > 0) && s.fox.exp < 0) { sub = 3; t = 0; say('t6Good', 1.4); }
-      /* 포졸이 지나가 버림(위협 없이 끝남) → 다시 */
-      else if (!alive(guardId) || (s.lit[info.cell] === 0 && info.threat && s.fox.cell === info.cell)) { info.gone += dt; if (info.gone > 1.5) { step--; next(); return; } }
-    }
     /* 손·안내 */
-    if (st === 'T0' && mark >= 0 && idle > NUDGE) handAt(mark);
-    if (st === 'T2' && idle > NUDGE && alive(guardId)) hand = { en: guardId, pose: 'press' };
+    if (st === 'T2' && alive(guardId) && !hand && idle > 0.6) { const g = Sim.enById(s, guardId); if (g && g.L && g.L.on) hand = { en: guardId, pose: 'press' }; }
     if (st === 'T3' && mark >= 0 && !UI.menu) handAt(mark);
     if (st === 'T3' && UI.menu) handTo('opt', 'press');
     if (st === 'T4' && sub < 2) {
@@ -8074,7 +7969,6 @@ const Tut = (function () {
       if (T0 && T0.sleep) { const L = lightOnTower(s, T0); hand = L ? (L.kind === 'carry' && L.owner >= 0 ? { en: L.owner, pose: 'press' } : { li: L.id, pose: 'press' }) : null; }
       else if (idle > NUDGE && alive(guardId)) hand = { en: guardId, pose: 'press' };
     }
-    if (st === 'T6' && s.warn[s.fox.cell] > 0) { Game.safePin = darkCellNear(s, 1, 3); }
     if (idle > NUDGE * 2 && sub === 0 && MAIN[step]) { idle = NUDGE; say(MAIN[step]); Sound.play('tutorialStep'); }   // 오래 머뭇거림: 안내를 다시(띠가 다시 펼쳐진다)
   }
   function handPos() {
@@ -8277,7 +8171,7 @@ Game.onEvent = function (S, e) {
     case 'denied': {
       Sound.play('deny'); const c = e.cell != null && e.cell >= 0 ? e.cell : -1;
       if (c >= 0) { this.denies.push({ x: CX(c), y: CY(c), t: 0 }); Rings.add('deny', PX(CX(c)), PX(CY(c))); }
-      const key = { lit: 'rLit', cut: 'rCut', wall: 'rWall', water: 'rWater', far: 'rFar', full: 'rFull', poor: 'rPoor', cap: 'rCap', noMoon: 'rNoMoon', locked: 'locked' }[e.why];
+      const key = { slot: 'rPath', nolamp: 'rNoLamp', full: 'rFull', poor: 'rPoor', cap: 'rCap', noMoon: 'rNoMoon', locked: 'locked' }[e.why];
       if (key) Msg.push(key, { pri: 1, dur: 1.4, id: 'deny' });
       break;
     }
@@ -8409,7 +8303,7 @@ Game.onEvent = function (S, e) {
 Game.slowmo = function (name) { const s = (FX.slowmo && FX.slowmo[name]) || null; this.slow = { scale: s && isNum(s.scale) ? clamp(s.scale, 0.05, 1) : 0.3, left: s && isNum(s.dur) ? clamp(s.dur, 0, 3) : 1, dur: s && isNum(s.dur) ? s.dur : 1 }; };
 Game.denyAt = function (r) {
   if (!r) return;
-  const key = { lit: 'rLit', cut: 'rCut', wall: 'rWall', water: 'rWater', far: 'rFar', full: 'rFull', stun: 'rStun', here: null, out: null }[r.reason];
+  const key = { wall: 'rPath', water: 'rWater', path: 'rPath', nolamp: 'rNoLamp', full: 'rFull', here: null, out: null }[r.reason];
   Sound.play('deny'); if (r.cell >= 0) { this.denies.push({ x: CX(r.cell), y: CY(r.cell), t: 0 }); Rings.add('deny', PX(CX(r.cell)), PX(CY(r.cell))); }
   if (key) Msg.push(key, { pri: 1, dur: 1.4, id: 'deny' });
   if (r.reason === 'far') Rings.add('deny', View.fox.x, View.fox.y);
@@ -8795,7 +8689,7 @@ window.__UF = {
    이 파일이 맨 끝이라 부팅은 여기서 시작한다(STRINGS 가 정의된 뒤). */
 const STRINGS = {
   ko: {
-    langName: '한국어', title: 'UMBRA FOX', subtitle: '등불 축제의 그림자 도둑', tagline: '빛은 적, 어둠은 길',
+    langName: '한국어', title: 'UMBRA FOX', subtitle: '등불 축제의 그림자 도둑', tagline: '빛은 적, 어둠은 내 편',
     start: '시작', resume: '계속하기', retry: '다시', back: '뒤로', close: '닫기', ok: '확인', yes: '예', no: '아니오', skip: '건너뛰기', max: 'MAX', locked: '잠김', new: '새로움',
     mPlay: '놀러 가기', mUpgrade: '업그레이드', mBoard: '순위표', mSettings: '설정', mHelp: '놀이법',
     d1Name: '강나루', d2Name: '저잣거리', d3Name: '홍등 다리', d4Name: '대나무 뜰', d5Name: '관아 앞마당',
@@ -8803,31 +8697,31 @@ const STRINGS = {
     dLockedBy: '{d}에서 웨이브 {n} 통과', dLockedS: '웨이브 {n} 통과', dBest: '최고 점수', dWave: '최고 웨이브 {n}', dDawn: '새벽', dNew: '아직 안 가 봄', fromStart: '처음부터', fromWave: '웨이브 {n}부터',
     hCoins: '엽전', hWave: '웨이브 {n}', hScore: '점수', hCombo: '{n}연쇄', hNext: '다음 웨이브', hCallNow: '바로 부르기 +{n}', hQueue: '던질 줄', hCancel: '줄 비우기', hLatched: '멈춤 고정', hHold: '멈추는 중', hNoMoon: '달빛 부족', hNoMoonTip: '적을 잡고 등불을 터뜨리면 달빛이 찬다', hLeft: '남은 적 {n}', hBuild: '웨이브 {n} 준비. 인형을 세우자',
     tutLabel: '연습', bWave: '웨이브 {n}', bWaveBoss: '웨이브 {n} 관아 가마!',
-    pvMove: '그림자 길로 이동', pvShoot: '비도 던지기', pvQueue: '던질 줄에 넣기', pvBuild: '인형 세울 자리', pvTower: '인형 올리기·팔기', pvClose: '메뉴 닫기',
+    pvMove: '그림자 길로 이동', pvShoot: '등불 터뜨리기', pvQueue: '던질 줄에 넣기', pvBuild: '인형 세울 자리', pvTower: '인형 올리기·팔기', pvClose: '메뉴 닫기',
     eGuard: '등불 포졸', eNight: '순라꾼', eSquib: '폭죽 사환', eShield: '방패 포졸', eLamplighter: '점등꾼', eMonk: '후광 스님', eKite: '풍등', ePalanquin: '관아 가마',
-    eGuardTip: '등불을 터뜨려 어둡게 하고 비도로 잡자', eNightTip: '등불이 없어 어둠 속에서도 다가온다', eSquibTip: '빠르지만 약하다. 터지면 크게 번진다', eShieldTip: '앞을 막는다. 등불 폭발로 잡자', eLamplighterTip: '꺼진 등불을 다시 켠다. 먼저 잡자', eMonkTip: '후광이 넓게 밝힌다. 인형으로 막자', eKiteTip: '하늘에 뜬 큰 등불. 터뜨리면 크게 번진다', ePalanquinTip: '등불 넷을 단 가마. 등불부터 하나씩 끄자',
+    eGuardTip: '등불을 터뜨리면 어둠 속 인형이 잡는다', eNightTip: '등불이 없어 어둠 속에서도 다가온다', eSquibTip: '빠르지만 약하다. 터지면 크게 번진다', eShieldTip: '방패가 비도를 막는다. 옆 등불 폭발로 깨자', eLamplighterTip: '꺼진 등불을 다시 켠다. 먼저 잡자', eMonkTip: '후광이 넓게 밝힌다. 인형으로 막자', eKiteTip: '하늘에 뜬 큰 등불. 터뜨리면 크게 번진다', ePalanquinTip: '등불 넷을 단 가마. 등불부터 하나씩 끄자',
     tDart: '학 인형', tNet: '두꺼비 인형', tShade: '박쥐 인형', tSpark: '용 인형',
     tDartDesc: '가까운 적에게 깃털 다트를 쏜다', tNetDesc: '먹줄을 뿜어 적을 느리게 한다', tShadeDesc: '둘레를 그림자로 덮는다', tSparkDesc: '불씨를 날려 등불을 터뜨린다',
     tUpgrade: '{n}단계 올리기', tSell: '팔기 +{n}', tAsleep: '잠듦',
     gTwoGates: '두 대문', gBoats: '등불 배', gWind: '돌풍', gBeam: '탐조등',
-    gTwoGatesTip: '적이 양쪽 문에서 온다. 만나는 길을 지키자', gBoatsTip: '배의 등불이 강가를 밝히며 지나간다', gWindTip: '돌풍이 불면 등불이 잠깐 꺼진다. 기회다', gBeamTip: '망루 불빛이 돈다. 붉은 예고를 보고 피하자',
-    rLit: '밝은 칸으로는 못 간다', rCut: '그림자 길이 끊겼다', rWall: '담이라 못 간다', rWater: '물이라 못 간다', rFar: '비도가 닿지 않는다', rFull: '던질 줄이 가득 찼다', rPoor: '엽전이 모자란다', rCap: '박쥐 인형은 둘까지', rBlocked: '방패가 막았다. 등불을 노리자', rNoMoon: '달빛이 모자란다', rStun: '어지러워 잠깐 못 움직인다', rHere: '이미 여기 있다', rOut: '지도 밖이다', rCd: '비도를 준비하는 중', rGone: '표적이 사라졌다', rLocked: '아직 잠겨 있다',
-    wCoinLow: '궤짝이 거의 비었다!', wChest: '엽전을 도둑맞았다!', wChestNear: '적이 궤짝에 다가온다!', wLastChance: '마지막 기회! 자루 든 적을 잡자', wTrapped: '갇혔다! 등불을 터뜨려 길을 내자', wSleep: '빛 속에서는 인형이 잠든다', wRelight: '꺼진 등불이 곧 다시 켜진다', wBoss: '관아 가마가 온다!', wBossRelight: '가마가 등불을 다시 켠다', wCaught: '들켰다! 엽전 {n}개를 잃었다', wGone: '엽전 {n}개를 가져가 버렸다',
+    gTwoGatesTip: '적이 양쪽 문에서 온다. 만나는 길을 지키자', gBoatsTip: '배의 등불이 강가를 밝히며 지나간다', gWindTip: '돌풍이 불면 등불이 잠깐 꺼진다. 기회다', gBeamTip: '망루 불빛이 돈다. 불빛이 닿는 인형은 잠든다',
+    rLit: '밝은 칸으로는 못 간다', rCut: '그림자 길이 끊겼다', rPath: '길과 등불 자리에는 세울 수 없다', rNoLamp: '등불 없는 적은 인형이 잡는다', rWall: '담이라 못 간다', rWater: '물이라 못 간다', rFar: '비도가 닿지 않는다', rFull: '던질 줄이 가득 찼다', rPoor: '엽전이 모자란다', rCap: '박쥐 인형은 둘까지', rBlocked: '방패가 막았다. 등불을 노리자', rNoMoon: '달빛이 모자란다', rStun: '어지러워 잠깐 못 움직인다', rHere: '이미 여기 있다', rOut: '지도 밖이다', rCd: '비도를 준비하는 중', rGone: '표적이 사라졌다', rLocked: '아직 잠겨 있다',
+    wCoinLow: '궤짝이 거의 비었다!', wChest: '엽전을 도둑맞았다!', wChestNear: '적이 궤짝에 다가온다!', wLastChance: '마지막 기회! 자루 든 적을 잡자', wTrapped: '갇혔다! 등불을 터뜨려 길을 내자', wSleep: '빛을 오래 받으면 인형이 잠든다', wRelight: '꺼진 등불이 곧 다시 켜진다', wBoss: '관아 가마가 온다!', wBossRelight: '가마가 등불을 다시 켠다', wCaught: '들켰다! 엽전 {n}개를 잃었다', wGone: '엽전 {n}개를 가져가 버렸다',
     aClose: '아슬아슬!', aBack: '엽전 {n}개를 되찾았다', aWaveClear: '웨이브 {n} 통과!', aPerfect: '무결점!', aCombo: '{n}연쇄!', aUnlock: '{d} 열림!', aDawn: '터진 등불 둘레가 어두워졌다', aDawnBell: '새벽 종! 끝없는 밤이 시작된다', aSaveFail: '저장하지 못했다. 다시 해 본다', aNewRecord: '새 기록!',
-    t0Move: '어두운 칸을 눌러 그림자로 다니자', t0Lit: '밝은 칸은 못 간다. 어두운 칸으로', t1Lantern: '축제 등불을 눌러 비도로 터뜨리자', t1Dark: '등불이 꺼지면 둘레가 어두워진다', t2Guard: '포졸의 등불을 터뜨린 뒤 잡자', t2Again: '좋아! 이제 포졸을 잡자', t2Back: '포졸이 처음 자리로 돌아갔다', t3Slot: '빛나는 자리를 눌러 인형을 세우자', t4Sleep: '빛 속 인형은 잠든다. 등불을 끄자', t5Hold: '달 버튼을 누르고 있으면 시간이 멈춘다', t5Queue: '멈춘 동안 표적을 눌러 줄 세우자', t5Release: '손을 떼면 한꺼번에 던진다', t6Warn: '붉은 예고가 보이면 그림자로 피하자', t6Caught: '들켰다. 다시 해 보자', t7Chest: '궤짝의 엽전을 끝까지 지키자', tutSkip: '연습 건너뛰기', tutAgain: '다음 판에 연습을 다시 한다', tutSkipped: '연습을 건너뛰었다', t4Wake: '깨어났다! 인형은 그림자에서만 움직인다', t4Early: '좋아! 인형이 잠들기 전에 등불을 껐다', t6Good: '잘 피했다! 붉은 예고 = 곧 밝아질 칸', gTip: '놀이 팁', gSleepT: '인형이 잠들었다', gSleep: '빛 속 인형은 쏘지 못한다. 인형을 비추는 등불을 터뜨리면 깨어나 잠깐 두 배로 빨리 쏜다.', gLostT: '? = 헤매는 적', gLost: '등불이 꺼진 적은 ?를 띄우고 더듬더듬 느리게 걷는다. 이제 비도가 몸에 바로 꽂힌다.', aLost: '등불 꺼진 적은 ?를 띄우고 헤맨다', bLoading: '불러오는 중…', uLv: '단계 {n}/{m}', uBuyNow: '사기 · 구슬 {n}', uNoOrbs: '구슬이 모자라다', tCaught: '들켰다! 밝은 칸에서 그림자로',
-    uPurse: '두둑한 궤짝', uReach: '긴 팔', uBlade: '날 선 비도', uPierce: '꿰뚫는 비도', uMoon: '달빛 그릇', uQueue: '줄 세우기', uFuse: '긴 도화선', uVeil: '여우 가면', uEar: '밝은 귀', uNet: '두꺼비 인형', uShade: '박쥐 인형', uSpark: '용 인형',
-    uPurseDesc: '시작 엽전 +10', uReachDesc: '비도 사거리 +0.5칸', uBladeDesc: '비도 피해 +1', uPierceDesc: '맞힌 뒤 가까운 적 하나를 더 맞힌다', uMoonDesc: '달빛 최대 +20', uQueueDesc: '던질 줄 +1', uFuseDesc: '연쇄 반경 +0.25칸', uVeilDesc: '들켰을 때 잃는 엽전이 줄어든다', uEarDesc: '빛 예고가 0.3초 일찍 보인다', uNetDesc: '두꺼비 인형을 세울 수 있다', uShadeDesc: '박쥐 인형을 세울 수 있다', uSparkDesc: '용 인형을 세울 수 있다',
+    t0Move: '어두운 칸을 눌러 그림자로 다니자', t0Lit: '밝은 칸은 못 간다. 어두운 칸으로', t1Lantern: '축제 등불을 눌러 비도로 터뜨리자', t1Dark: '등불이 꺼지면 둘레가 어두워진다', t2Guard: '포졸의 등불을 터뜨리자. 어둠 속 인형이 잡는다', t2Again: '좋아! 이제 인형이 포졸을 잡는다', t2Back: '포졸이 처음 자리로 돌아갔다', t3Slot: '길 옆 빈 칸을 눌러 인형을 세우자', t4Sleep: '빛을 오래 받은 인형은 잠든다. 등불을 끄자', t5Hold: '달 버튼을 누르고 있으면 시간이 멈춘다', t5Queue: '멈춘 동안 등불을 눌러 줄 세우자', t5Release: '손을 떼면 한꺼번에 던진다', t6Warn: '붉은 예고가 보이면 그림자로 피하자', t6Caught: '들켰다. 다시 해 보자', t7Chest: '궤짝의 엽전을 끝까지 지키자', tutSkip: '연습 건너뛰기', tutAgain: '다음 판에 연습을 다시 한다', tutSkipped: '연습을 건너뛰었다', t4Wake: '깨어났다! 인형은 그림자에서만 움직인다', t4Early: '좋아! 인형이 잠들기 전에 등불을 껐다', t6Good: '잘 피했다! 붉은 예고 = 곧 밝아질 칸', gTip: '놀이 팁', gSleepT: '인형이 잠들었다', gSleep: '인형은 빛을 2초 넘게 받으면 잠든다(머리 위 zz가 차오른다). 비추는 등불을 터뜨리면 깨어나 잠깐 두 배로 빨리 쏜다.', gLostT: '? = 헤매는 적', gLost: '등불이 꺼진 적은 ?를 띄우고 더듬더듬 느리게 걷는다. 어둠 속 인형이 잡기 좋은 때다.', aLost: '등불 꺼진 적은 ?를 띄우고 헤맨다', bLoading: '불러오는 중…', uLv: '단계 {n}/{m}', uBuyNow: '사기 · 구슬 {n}', uNoOrbs: '구슬이 모자라다', tCaught: '들켰다! 밝은 칸에서 그림자로',
+    uPurse: '두둑한 궤짝', uReach: '긴 실', uBlade: '센 화약', uPierce: '꿰뚫는 깃털', uMoon: '달빛 그릇', uQueue: '줄 세우기', uFuse: '긴 도화선', uVeil: '여우 가면', uEar: '밝은 귀', uNet: '두꺼비 인형', uShade: '박쥐 인형', uSpark: '용 인형',
+    uPurseDesc: '시작 엽전 +10', uReachDesc: '인형 사거리 +0.25칸', uBladeDesc: '등불 폭발 피해 +0.5', uPierceDesc: '학 인형 다트가 가까운 적 하나를 더 맞힌다', uMoonDesc: '달빛 최대 +20', uQueueDesc: '던질 줄 +1', uFuseDesc: '연쇄 반경 +0.25칸', uVeilDesc: '적이 훔쳐 가는 엽전이 줄어든다', uEarDesc: '빛 예고가 0.3초 일찍 보인다', uNetDesc: '두꺼비 인형을 세울 수 있다', uShadeDesc: '박쥐 인형을 세울 수 있다', uSparkDesc: '용 인형을 세울 수 있다',
     uBuy: '구슬 {n}', uOrbs: '여우 구슬',
     oOver: '밤이 끝났다', oScore: '점수', oBest: '최고', oWave: '웨이브 {n}', oOrbs: '여우 구슬 +{n}', oRankDay: '오늘', oRankWeek: '이번 주', oRankMax: '{n}위 밖', oPosting: '순위를 올리는 중...', oSignedOut: '로그인하면 순위에 오른다', oNoBoard: '순위표가 없어 내 기록만 보인다',
-    whyBoss: '가마가 엽전을 쓸어 갔다. 가마의 등불부터 끄자', whyCaught: '자주 들켰다. 붉은 예고가 보이면 바로 피하자', whySleep: '인형이 빛 속에서 잤다. 어두운 자리에 세우자', whyNoTower: '인형 없이 버텼다. 자리에 인형을 세우자', whySpent: '엽전을 다 써 버렸다. 조금은 남겨 두자', whySteal: '자루 든 적을 놓쳤다. 자루 든 적부터 잡자', whyCp: '중간부터는 어렵다. 처음부터 해 보자', whyNeutral: '잘했다! 한 웨이브 더 가 보자',
+    whyBoss: '가마가 엽전을 쓸어 갔다. 가마의 등불부터 끄자', whyCaught: '자주 들켰다. 붉은 예고가 보이면 바로 피하자', whySleep: '인형이 빛 속에서 잤다. 어두운 자리에 세우자', whyNoTower: '인형 없이 버텼다. 길 옆에 인형을 세우자', whySpent: '엽전을 다 써 버렸다. 조금은 남겨 두자', whySteal: '자루 든 적을 놓쳤다. 자루 든 적부터 잡자', whyCp: '중간부터는 어렵다. 처음부터 해 보자', whyNeutral: '잘했다! 한 웨이브 더 가 보자',
     bToday: '오늘', bWeek: '이번 주', bMe: '나', bEmpty: '아직 기록이 없다', bEnds: '{t} 뒤 새로 시작', bMine: '내 기록', bFail: '순위를 불러오지 못했다',
     sLang: '언어', sSfx: '효과음', sAmb: '환경음', sMute: '음소거', sShake: '화면 흔들림', sFlash: '번쩍임', sLefty: '왼손 배치', sQuality: '저사양 모드', sQAuto: '자동', sQLow: '낮음', sTut: '연습 다시', sWipe: '기록 지우기', sWipeAsk: '정말 지울까?',
     pPaused: '잠깐 멈춤', pQuit: '그만하기', pQuitAsk: '정말 그만?',
-    help1: '어두운 칸만 걸을 수 있다. 밝은 칸은 피하자', help2: '등불이나 적을 눌러 비도를 던진다. 등불 꺼진 적은 ?를 띄우고 헤맨다', help3: '터진 등불은 옆 등불로 번진다. 연쇄 점수!', help4: '빈 자리에 인형을 세우자. 빛 속에선 잠든다', help5: '달 버튼을 누르면 시간이 멈춘다', help6: '적이 엽전을 훔친다. 궤짝이 비면 끝',
+    help1: '여우는 비도로 등불만 터뜨린다. 적은 인형이 잡는다', help2: '등불이나 등불 든 적을 누르면 터진다. 등불 꺼진 적은 ?를 띄우고 헤맨다', help3: '터진 등불은 옆 등불로 번진다. 연쇄 점수!', help4: '길이 아닌 빈 칸 어디든 인형을 세운다. 빛을 오래 받으면 잠든다', help5: '달 버튼을 누르면 시간이 멈춘다', help6: '적이 엽전을 훔친다. 궤짝이 비면 끝',
     localSave: '이 기기에만 저장됨', wiped: '기록을 지웠다'
   },
   en: {
-    langName: 'English', title: 'UMBRA FOX', subtitle: 'Shadow Thief of the Lantern Festival', tagline: 'Light is the enemy. Dark is the road.',
+    langName: 'English', title: 'UMBRA FOX', subtitle: 'Shadow Thief of the Lantern Festival', tagline: 'Light is the enemy. Dark is your ally.',
     start: 'Start', resume: 'Resume', retry: 'Retry', back: 'Back', close: 'Close', ok: 'OK', yes: 'Yes', no: 'No', skip: 'Skip', max: 'MAX', locked: 'Locked', new: 'New',
     mPlay: 'Play', mUpgrade: 'Upgrades', mBoard: 'Ranking', mSettings: 'Settings', mHelp: 'How to play',
     d1Name: 'River Wharf', d2Name: 'Night Market', d3Name: 'Red Lantern Bridge', d4Name: 'Bamboo Court', d5Name: "Magistrate's Yard",
@@ -8835,31 +8729,31 @@ const STRINGS = {
     dLockedBy: 'Clear wave {n} in {d}', dLockedS: 'Clear wave {n}', dBest: 'Best score', dWave: 'Best wave {n}', dDawn: 'Dawn', dNew: 'Not visited yet', fromStart: 'From start', fromWave: 'From wave {n}',
     hCoins: 'Coins', hWave: 'Wave {n}', hScore: 'Score', hCombo: '{n} chain', hNext: 'Next wave', hCallNow: 'Call now +{n}', hQueue: 'Throw queue', hCancel: 'Clear queue', hLatched: 'Stop locked', hHold: 'Stopping', hNoMoon: 'Low moonlight', hNoMoonTip: 'Kills and bursts fill the moonlight.', hLeft: '{n} enemies left', hBuild: 'Wave {n} soon. Place puppets!',
     tutLabel: 'Practice', bWave: 'Wave {n}', bWaveBoss: 'Wave {n}: the Palanquin!',
-    pvMove: 'Move along the shadows', pvShoot: 'Throw a dagger', pvQueue: 'Add to the throw queue', pvBuild: 'Puppet spot', pvTower: 'Upgrade or sell', pvClose: 'Close menu',
+    pvMove: 'Move along the shadows', pvShoot: 'Burst the lantern', pvQueue: 'Add to the throw queue', pvBuild: 'Puppet spot', pvTower: 'Upgrade or sell', pvClose: 'Close menu',
     eGuard: 'Lantern Guard', eNight: 'Night Patrol', eSquib: 'Squib Runner', eShield: 'Shield Guard', eLamplighter: 'Lamplighter', eMonk: 'Halo Monk', eKite: 'Sky Lantern', ePalanquin: "Magistrate's Palanquin",
-    eGuardTip: 'Burst the lantern to darken the road, then hit the guard.', eNightTip: 'No lantern, so it walks in the dark too.', eSquibTip: 'Fast but weak. Its pack bursts wide.', eShieldTip: 'Blocks from the front. Use lantern bursts.', eLamplighterTip: 'Relights dark lanterns. Take it out first.', eMonkTip: 'Its halo lights a wide circle. Use puppets.', eKiteTip: 'A big floating lantern. Burst it for a huge chain!', ePalanquinTip: 'Carries four lanterns. Put them out one by one.',
+    eGuardTip: 'Burst its lantern and your puppets take it down in the dark.', eNightTip: 'No lantern, so it walks in the dark too.', eSquibTip: 'Fast but weak. Its pack bursts wide.', eShieldTip: 'The shield blocks daggers. Break it with a nearby lantern burst.', eLamplighterTip: 'Relights dark lanterns. Take it out first.', eMonkTip: 'Its halo lights a wide circle. Use puppets.', eKiteTip: 'A big floating lantern. Burst it for a huge chain!', ePalanquinTip: 'Carries four lanterns. Put them out one by one.',
     tDart: 'Crane Puppet', tNet: 'Toad Puppet', tShade: 'Bat Puppet', tSpark: 'Dragon Puppet',
     tDartDesc: 'Shoots feather darts at nearby enemies.', tNetDesc: 'Spits ink lines that slow enemies.', tShadeDesc: 'Covers the area around it in shadow.', tSparkDesc: 'Flings embers that burst lanterns.',
     tUpgrade: 'Upgrade to {n}', tSell: 'Sell +{n}', tAsleep: 'Asleep',
     gTwoGates: 'Two Gates', gBoats: 'Lantern Boats', gWind: 'Gusts', gBeam: 'Searchlight',
-    gTwoGatesTip: 'Enemies come from both gates. Guard where roads meet.', gBoatsTip: 'Boat lanterns light the riverbank as they pass.', gWindTip: 'A gust puts lanterns out for a moment. Strike!', gBeamTip: 'The tower beam turns. Dodge when you see the red warning.',
-    rLit: "Can't step into light.", rCut: 'The shadow path is cut.', rWall: "That's a wall.", rWater: "That's water.", rFar: 'Out of dagger range.', rFull: 'The throw queue is full.', rPoor: 'Not enough coins.', rCap: 'Two Bat Puppets at most.', rBlocked: 'The shield blocked it. Aim for lanterns.', rNoMoon: 'Not enough moonlight.', rStun: 'Dizzy for a moment.', rHere: 'Already here.', rOut: 'Off the map.', rCd: 'Readying a dagger.', rGone: 'The target is gone.', rLocked: 'Still locked.',
-    wCoinLow: 'The chest is almost empty!', wChest: 'Coins stolen!', wChestNear: 'Enemy near the chest!', wLastChance: 'Last chance! Catch the thieves with sacks!', wTrapped: 'Trapped! Burst a lantern to open a path.', wSleep: 'Puppets fall asleep in the light.', wRelight: 'A dark lantern will relight soon.', wBoss: 'The Palanquin is coming!', wBossRelight: 'The Palanquin relights its lanterns.', wCaught: 'Spotted! Lost {n} coins.', wGone: 'They got away with {n} coins.',
+    gTwoGatesTip: 'Enemies come from both gates. Guard where roads meet.', gBoatsTip: 'Boat lanterns light the riverbank as they pass.', gWindTip: 'A gust puts lanterns out for a moment. Strike!', gBeamTip: 'The tower beam turns. Puppets it lights fall asleep.',
+    rLit: "Can't step into light.", rCut: 'The shadow path is cut.', rPath: "Can't place on the road or a lantern.", rNoLamp: 'No lantern. Puppets will take this one.', rWall: "That's a wall.", rWater: "That's water.", rFar: 'Out of dagger range.', rFull: 'The throw queue is full.', rPoor: 'Not enough coins.', rCap: 'Two Bat Puppets at most.', rBlocked: 'The shield blocked it. Aim for lanterns.', rNoMoon: 'Not enough moonlight.', rStun: 'Dizzy for a moment.', rHere: 'Already here.', rOut: 'Off the map.', rCd: 'Readying a dagger.', rGone: 'The target is gone.', rLocked: 'Still locked.',
+    wCoinLow: 'The chest is almost empty!', wChest: 'Coins stolen!', wChestNear: 'Enemy near the chest!', wLastChance: 'Last chance! Catch the thieves with sacks!', wTrapped: 'Trapped! Burst a lantern to open a path.', wSleep: 'Puppets fall asleep in steady light.', wRelight: 'A dark lantern will relight soon.', wBoss: 'The Palanquin is coming!', wBossRelight: 'The Palanquin relights its lanterns.', wCaught: 'Spotted! Lost {n} coins.', wGone: 'They got away with {n} coins.',
     aClose: 'Close call!', aBack: 'Got {n} coins back!', aWaveClear: 'Wave {n} cleared!', aPerfect: 'Perfect!', aCombo: '{n} chain!', aUnlock: '{d} is open!', aDawn: 'The area around the burst went dark.', aDawnBell: 'Dawn bell! The endless night begins.', aSaveFail: "Couldn't save. Trying again.", aNewRecord: 'New record!',
-    t0Move: 'Tap a dark tile to slip through the shadows.', t0Lit: "You can't walk into light. Pick a dark tile.", t1Lantern: 'Tap a festival lantern to burst it with a dagger.', t1Dark: 'When a lantern goes out, its area turns dark.', t2Guard: "Burst the guard's lantern, then hit the guard.", t2Again: 'Nice! Now take down the guard.', t2Back: 'The guard went back to the start.', t3Slot: 'Tap a glowing spot to place a puppet.', t4Sleep: 'Puppets sleep in light. Put the lantern out.', t5Hold: 'Hold the moon button to stop time.', t5Queue: 'While stopped, tap targets to queue them.', t5Release: 'Let go to throw them all at once.', t6Warn: 'See the red warning? Dodge into shadow.', t6Caught: 'Spotted. Try again.', t7Chest: 'Guard the coins in the chest to the end.', tutSkip: 'Skip practice', tutAgain: 'Practice will run next game.', tutSkipped: 'Practice skipped.', t4Wake: 'Awake! Puppets only move in shadow.', t4Early: 'Nice! You put the light out before the puppet slept.', t6Good: 'Nice dodge! Red warning = light is coming.', gTip: 'Tip', gSleepT: 'A puppet is asleep', gSleep: 'Puppets can\'t shoot in light. Burst the lantern lighting one and it wakes, shooting twice as fast for a moment.', gLostT: '? = lost enemy', gLost: 'An enemy whose lantern went out shows ? and gropes along slowly. Daggers now hit its body.', aLost: 'Enemies without a lantern show ? and wander.', bLoading: 'Loading…', uLv: 'Level {n}/{m}', uBuyNow: 'Buy · {n} pearls', uNoOrbs: 'Not enough pearls', tCaught: 'Spotted! Get out of the light.',
-    uPurse: 'Fat Chest', uReach: 'Long Arm', uBlade: 'Sharp Dagger', uPierce: 'Piercing Dagger', uMoon: 'Moon Bowl', uQueue: 'Longer Queue', uFuse: 'Long Fuse', uVeil: 'Fox Mask', uEar: 'Sharp Ears', uNet: 'Toad Puppet', uShade: 'Bat Puppet', uSpark: 'Dragon Puppet',
-    uPurseDesc: 'Start with +10 coins.', uReachDesc: 'Dagger range +0.5 tiles.', uBladeDesc: 'Dagger damage +1.', uPierceDesc: 'After a hit, also hits one more nearby enemy.', uMoonDesc: 'Max moonlight +20.', uQueueDesc: 'Throw queue +1.', uFuseDesc: 'Chain radius +0.25 tiles.', uVeilDesc: 'Lose fewer coins when spotted.', uEarDesc: 'Light warnings show 0.3s earlier.', uNetDesc: 'Unlocks the Toad Puppet.', uShadeDesc: 'Unlocks the Bat Puppet.', uSparkDesc: 'Unlocks the Dragon Puppet.',
+    t0Move: 'Tap a dark tile to slip through the shadows.', t0Lit: "You can't walk into light. Pick a dark tile.", t1Lantern: 'Tap a festival lantern to burst it with a dagger.', t1Dark: 'When a lantern goes out, its area turns dark.', t2Guard: "Burst the guard's lantern. Puppets strike in the dark.", t2Again: 'Nice! Now your puppet takes down the guard.', t2Back: 'The guard went back to the start.', t3Slot: 'Tap an empty tile next to the road to place a puppet.', t4Sleep: 'Puppets sleep in steady light. Put the lantern out.', t5Hold: 'Hold the moon button to stop time.', t5Queue: 'While stopped, tap lanterns to queue them.', t5Release: 'Let go to throw them all at once.', t6Warn: 'See the red warning? Dodge into shadow.', t6Caught: 'Spotted. Try again.', t7Chest: 'Guard the coins in the chest to the end.', tutSkip: 'Skip practice', tutAgain: 'Practice will run next game.', tutSkipped: 'Practice skipped.', t4Wake: 'Awake! Puppets only move in shadow.', t4Early: 'Nice! You put the light out before the puppet slept.', t6Good: 'Nice dodge! Red warning = light is coming.', gTip: 'Tip', gSleepT: 'A puppet is asleep', gSleep: 'Puppets fall asleep after 2 seconds in light (watch the zz fill up). Burst the lantern lighting one and it wakes, shooting twice as fast for a moment.', gLostT: '? = lost enemy', gLost: 'An enemy whose lantern went out shows ? and gropes along slowly. A good time for puppets to strike.', aLost: 'Enemies without a lantern show ? and wander.', bLoading: 'Loading…', uLv: 'Level {n}/{m}', uBuyNow: 'Buy · {n} pearls', uNoOrbs: 'Not enough pearls', tCaught: 'Spotted! Get out of the light.',
+    uPurse: 'Fat Chest', uReach: 'Long Strings', uBlade: 'Strong Powder', uPierce: 'Piercing Feather', uMoon: 'Moon Bowl', uQueue: 'Longer Queue', uFuse: 'Long Fuse', uVeil: 'Fox Mask', uEar: 'Sharp Ears', uNet: 'Toad Puppet', uShade: 'Bat Puppet', uSpark: 'Dragon Puppet',
+    uPurseDesc: 'Start with +10 coins.', uReachDesc: 'Puppet range +0.25 tiles.', uBladeDesc: 'Lantern burst damage +0.5.', uPierceDesc: 'Crane darts also hit one more nearby enemy.', uMoonDesc: 'Max moonlight +20.', uQueueDesc: 'Throw queue +1.', uFuseDesc: 'Chain radius +0.25 tiles.', uVeilDesc: 'Enemies steal fewer coins.', uEarDesc: 'Light warnings show 0.3s earlier.', uNetDesc: 'Unlocks the Toad Puppet.', uShadeDesc: 'Unlocks the Bat Puppet.', uSparkDesc: 'Unlocks the Dragon Puppet.',
     uBuy: '{n} pearls', uOrbs: 'Fox Pearl',
     oOver: 'The night is over', oScore: 'Score', oBest: 'Best', oWave: 'Wave {n}', oOrbs: 'Fox Pearl +{n}', oRankDay: 'Today', oRankWeek: 'This week', oRankMax: '#{n}+', oPosting: 'Posting score...', oSignedOut: 'Sign in to join the ranking.', oNoBoard: 'No ranking here. Showing your records.',
-    whyBoss: 'The Palanquin swept the coins. Put out its lanterns first.', whyCaught: 'Spotted often. Dodge as soon as you see red.', whySleep: 'Your puppets slept in the light. Place them in the dark.', whyNoTower: 'You had no puppets. Place some on the spots.', whySpent: 'You spent every coin. Keep a few in the chest.', whySteal: 'Thieves with sacks got away. Hit them first.', whyCp: 'Starting midway is hard. Try from the start.', whyNeutral: 'Well done! Go one wave further.',
+    whyBoss: 'The Palanquin swept the coins. Put out its lanterns first.', whyCaught: 'Spotted often. Dodge as soon as you see red.', whySleep: 'Your puppets slept in the light. Place them in the dark.', whyNoTower: 'You had no puppets. Place some next to the road.', whySpent: 'You spent every coin. Keep a few in the chest.', whySteal: 'Thieves with sacks got away. Hit them first.', whyCp: 'Starting midway is hard. Try from the start.', whyNeutral: 'Well done! Go one wave further.',
     bToday: 'Today', bWeek: 'This week', bMe: 'Me', bEmpty: 'No records yet.', bEnds: 'Resets in {t}', bMine: 'My records', bFail: "Couldn't load the ranking.",
     sLang: 'Language', sSfx: 'Sound effects', sAmb: 'Ambience', sMute: 'Mute', sShake: 'Screen shake', sFlash: 'Flashes', sLefty: 'Left hand', sQuality: 'Low graphics', sQAuto: 'Auto', sQLow: 'Low', sTut: 'Practice', sWipe: 'Erase data', sWipeAsk: 'Really erase?',
     pPaused: 'Paused', pQuit: 'Quit', pQuitAsk: 'Really quit?',
-    help1: 'You can only walk on dark tiles. Avoid the light.', help2: 'Tap a lantern or an enemy to throw a dagger. Enemies with no lantern show ? and wander.', help3: 'A burst spreads to nearby lanterns. Chain score!', help4: 'Place puppets on spots. They sleep in light.', help5: 'Hold the moon button to stop time.', help6: 'Enemies steal coins. An empty chest ends the night.',
+    help1: 'The fox only bursts lanterns. Puppets take down enemies.', help2: 'Tap a lantern or a lantern carrier to burst it. Unlit enemies show ? and wander.', help3: 'A burst spreads to nearby lanterns. Chain score!', help4: 'Place puppets on any empty tile off the road. Long light puts them to sleep.', help5: 'Hold the moon button to stop time.', help6: 'Enemies steal coins. An empty chest ends the night.',
     localSave: 'Saved on this device only', wiped: 'Data erased.'
   },
   ja: {
-    langName: '日本語', title: 'UMBRA FOX', subtitle: '灯籠まつりの影どろぼう', tagline: '光は敵、闇は道',
+    langName: '日本語', title: 'UMBRA FOX', subtitle: '灯籠まつりの影どろぼう', tagline: '光は敵、闇は味方',
     start: 'スタート', resume: 'つづける', retry: 'もう一度', back: 'もどる', close: '閉じる', ok: 'OK', yes: 'はい', no: 'いいえ', skip: 'スキップ', max: 'MAX', locked: 'ロック中', new: 'NEW',
     mPlay: 'あそぶ', mUpgrade: '強化', mBoard: 'ランキング', mSettings: '設定', mHelp: 'あそびかた',
     d1Name: '川の渡し', d2Name: '夜市通り', d3Name: '紅灯橋', d4Name: '竹の庭', d5Name: '役所の前庭',
@@ -8867,31 +8761,31 @@ const STRINGS = {
     dLockedBy: '{d}でウェーブ{n}突破', dLockedS: 'ウェーブ{n}突破', dBest: 'ベスト', dWave: '最高ウェーブ {n}', dDawn: '夜明け', dNew: 'まだ行っていない', fromStart: '最初から', fromWave: 'ウェーブ{n}から',
     hCoins: '銭', hWave: 'ウェーブ {n}', hScore: 'スコア', hCombo: '{n}連鎖', hNext: '次のウェーブ', hCallNow: 'すぐ呼ぶ +{n}', hQueue: '投げる列', hCancel: '列を消す', hLatched: '停止固定', hHold: '停止中', hNoMoon: '月明かり不足', hNoMoonTip: '倒す・はじけさせると月明かりがたまる', hLeft: '残りの敵 {n}', hBuild: 'ウェーブ{n}準備。影人形を置こう',
     tutLabel: '練習', bWave: 'ウェーブ {n}', bWaveBoss: 'ウェーブ{n} 奉行の駕籠!',
-    pvMove: '影の道で移動', pvShoot: '飛刀を投げる', pvQueue: '投げる列に入れる', pvBuild: '影人形を置く場所', pvTower: '強化・売却', pvClose: 'メニューを閉じる',
+    pvMove: '影の道で移動', pvShoot: '灯りをはじけさせる', pvQueue: '投げる列に入れる', pvBuild: '影人形を置く場所', pvTower: '強化・売却', pvClose: 'メニューを閉じる',
     eGuard: '提灯の捕り手', eNight: '夜回り', eSquib: '爆竹小僧', eShield: '盾の捕り手', eLamplighter: '点灯夫', eMonk: '後光の坊さま', eKite: '天灯', ePalanquin: '奉行の駕籠',
-    eGuardTip: '提灯をはじけさせて暗くし、飛刀で倒そう', eNightTip: '提灯がなく、闇の中でも近づいてくる', eSquibTip: '速いが弱い。はじけると大きく広がる', eShieldTip: '正面を防ぐ。灯籠の爆発で倒そう', eLamplighterTip: '消えた灯籠をまたともす。先に倒そう', eMonkTip: '後光が広く照らす。影人形で止めよう', eKiteTip: '空に浮かぶ大きな灯。はじけると大連鎖', ePalanquinTip: '提灯四つの駕籠。一つずつ消そう',
+    eGuardTip: '提灯をはじけさせれば闇の中の影人形が倒す', eNightTip: '提灯がなく、闇の中でも近づいてくる', eSquibTip: '速いが弱い。はじけると大きく広がる', eShieldTip: '盾が飛刀を防ぐ。近くの灯籠の爆発で壊そう', eLamplighterTip: '消えた灯籠をまたともす。先に倒そう', eMonkTip: '後光が広く照らす。影人形で止めよう', eKiteTip: '空に浮かぶ大きな灯。はじけると大連鎖', ePalanquinTip: '提灯四つの駕籠。一つずつ消そう',
     tDart: '鶴の影人形', tNet: '蝦蟇の影人形', tShade: '蝙蝠の影人形', tSpark: '竜の影人形',
     tDartDesc: '近くの敵に羽の矢を撃つ', tNetDesc: '墨の糸で敵を遅くする', tShadeDesc: 'まわりを影でおおう', tSparkDesc: '火の粉で灯籠をはじけさせる',
     tUpgrade: '{n}段階へ', tSell: '売る +{n}', tAsleep: '眠り中',
     gTwoGates: '二つの門', gBoats: '灯籠舟', gWind: '突風', gBeam: '探照灯',
-    gTwoGatesTip: '敵は両方の門から来る。合流する道を守ろう', gBoatsTip: '舟の灯が川岸を照らしながら通る', gWindTip: '突風で灯籠が少し消える。チャンスだ', gBeamTip: 'やぐらの光が回る。赤い予告を見てよけよう',
-    rLit: '明るいマスには行けない', rCut: '影の道が切れている', rWall: '塀で通れない', rWater: '水で通れない', rFar: '飛刀が届かない', rFull: '投げる列がいっぱい', rPoor: '銭が足りない', rCap: '蝙蝠の影人形は二つまで', rBlocked: '盾に防がれた。灯籠をねらおう', rNoMoon: '月明かりが足りない', rStun: '目が回って動けない', rHere: 'もうここにいる', rOut: '地図の外', rCd: '飛刀を準備中', rGone: '的が消えた', rLocked: 'まだロック中',
-    wCoinLow: '箱の銭が残りわずか!', wChest: '銭を盗まれた!', wChestNear: '敵が箱に近づいている!', wLastChance: '最後のチャンス! 袋を持つ敵を倒そう', wTrapped: '閉じこめられた! 灯籠をはじけさせよう', wSleep: '光の中では影人形が眠る', wRelight: '消えた灯籠がもうすぐともる', wBoss: '奉行の駕籠が来る!', wBossRelight: '駕籠が提灯をともし直す', wCaught: '見つかった! 銭を{n}枚失った', wGone: '銭{n}枚を持ち去られた',
+    gTwoGatesTip: '敵は両方の門から来る。合流する道を守ろう', gBoatsTip: '舟の灯が川岸を照らしながら通る', gWindTip: '突風で灯籠が少し消える。チャンスだ', gBeamTip: 'やぐらの光が回る。光が当たった影人形は眠る',
+    rLit: '明るいマスには行けない', rCut: '影の道が切れている', rPath: '道と灯籠の場所には置けない', rNoLamp: '灯りのない敵は影人形が倒す', rWall: '塀で通れない', rWater: '水で通れない', rFar: '飛刀が届かない', rFull: '投げる列がいっぱい', rPoor: '銭が足りない', rCap: '蝙蝠の影人形は二つまで', rBlocked: '盾に防がれた。灯籠をねらおう', rNoMoon: '月明かりが足りない', rStun: '目が回って動けない', rHere: 'もうここにいる', rOut: '地図の外', rCd: '飛刀を準備中', rGone: '的が消えた', rLocked: 'まだロック中',
+    wCoinLow: '箱の銭が残りわずか!', wChest: '銭を盗まれた!', wChestNear: '敵が箱に近づいている!', wLastChance: '最後のチャンス! 袋を持つ敵を倒そう', wTrapped: '閉じこめられた! 灯籠をはじけさせよう', wSleep: '光を浴び続けると影人形が眠る', wRelight: '消えた灯籠がもうすぐともる', wBoss: '奉行の駕籠が来る!', wBossRelight: '駕籠が提灯をともし直す', wCaught: '見つかった! 銭を{n}枚失った', wGone: '銭{n}枚を持ち去られた',
     aClose: '間一髪!', aBack: '銭を{n}枚取り返した', aWaveClear: 'ウェーブ{n}突破!', aPerfect: 'パーフェクト!', aCombo: '{n}連鎖!', aUnlock: '{d}が開いた!', aDawn: 'はじけた灯籠のまわりが暗くなった', aDawnBell: '夜明けの鐘! 終わらない夜が始まる', aSaveFail: '保存できなかった。もう一度試す', aNewRecord: '新記録!',
-    t0Move: '暗いマスを押して影を進もう', t0Lit: '明るいマスには行けない。暗いマスへ', t1Lantern: '祭りの灯籠を押して飛刀ではじけさせよう', t1Dark: '灯籠が消えるとまわりが暗くなる', t2Guard: '捕り手の提灯をはじけさせてから倒そう', t2Again: 'いいね! 捕り手を倒そう', t2Back: '捕り手が最初の場所にもどった', t3Slot: '光る場所を押して影人形を置こう', t4Sleep: '光の中の影人形は眠る。灯籠を消そう', t5Hold: '月ボタンを押し続けると時が止まる', t5Queue: '止まっている間に的を押して並べよう', t5Release: '指を離すとまとめて投げる', t6Warn: '赤い予告が見えたら影へよけよう', t6Caught: '見つかった。もう一度', t7Chest: '箱の銭を最後まで守ろう', tutSkip: '練習をとばす', tutAgain: '次の回に練習をもう一度', tutSkipped: '練習をとばした', t4Wake: '起きた! 影人形は影の中でだけ動く', t4Early: 'いいね! 眠る前に灯りを消した', t6Good: 'よくよけた! 赤い予告 = もうすぐ明るくなる', gTip: 'ヒント', gSleepT: '影人形が眠った', gSleep: '光の中の影人形は撃てない。照らしている灯りをはじけさせると目を覚まし、しばらく二倍の速さで撃つ。', gLostT: '? = 迷う敵', gLost: '灯りが消えた敵は ? を出して手さぐりでゆっくり歩く。飛刀が体に直接当たる。', aLost: '灯りが消えた敵は ? を出して迷う', bLoading: '読みこみ中…', uLv: '段階 {n}/{m}', uBuyNow: '買う · 玉 {n}', uNoOrbs: '玉が足りない', tCaught: '見つかった! 明るいマスから影へ',
-    uPurse: 'ふくらんだ箱', uReach: '長い腕', uBlade: '鋭い飛刀', uPierce: '貫く飛刀', uMoon: '月の器', uQueue: '長い列', uFuse: '長い導火線', uVeil: '狐の面', uEar: '鋭い耳', uNet: '蝦蟇の影人形', uShade: '蝙蝠の影人形', uSpark: '竜の影人形',
-    uPurseDesc: '最初の銭 +10', uReachDesc: '飛刀の射程 +0.5マス', uBladeDesc: '飛刀のダメージ +1', uPierceDesc: '当てた後、近くの敵をもう一体当てる', uMoonDesc: '月明かりの最大 +20', uQueueDesc: '投げる列 +1', uFuseDesc: '連鎖の半径 +0.25マス', uVeilDesc: '見つかった時に失う銭が減る', uEarDesc: '光の予告が0.3秒早く見える', uNetDesc: '蝦蟇の影人形が使える', uShadeDesc: '蝙蝠の影人形が使える', uSparkDesc: '竜の影人形が使える',
+    t0Move: '暗いマスを押して影を進もう', t0Lit: '明るいマスには行けない。暗いマスへ', t1Lantern: '祭りの灯籠を押して飛刀ではじけさせよう', t1Dark: '灯籠が消えるとまわりが暗くなる', t2Guard: '捕り手の提灯を押してはじけさせよう。闇の中の影人形が倒す', t2Again: 'いいね! 影人形が捕り手を倒す', t2Back: '捕り手が最初の場所にもどった', t3Slot: '道のそばの空きマスを押して影人形を置こう', t4Sleep: '光を浴び続けた影人形は眠る。灯籠を消そう', t5Hold: '月ボタンを押し続けると時が止まる', t5Queue: '止まっている間に灯りを押して並べよう', t5Release: '指を離すとまとめて投げる', t6Warn: '赤い予告が見えたら影へよけよう', t6Caught: '見つかった。もう一度', t7Chest: '箱の銭を最後まで守ろう', tutSkip: '練習をとばす', tutAgain: '次の回に練習をもう一度', tutSkipped: '練習をとばした', t4Wake: '起きた! 影人形は影の中でだけ動く', t4Early: 'いいね! 眠る前に灯りを消した', t6Good: 'よくよけた! 赤い予告 = もうすぐ明るくなる', gTip: 'ヒント', gSleepT: '影人形が眠った', gSleep: '影人形は光を2秒以上浴びると眠る(頭の上のzzがたまる)。照らしている灯りをはじけさせると目を覚まし、しばらく二倍の速さで撃つ。', gLostT: '? = 迷う敵', gLost: '灯りが消えた敵は ? を出して手さぐりでゆっくり歩く。影人形が倒すチャンス。', aLost: '灯りが消えた敵は ? を出して迷う', bLoading: '読みこみ中…', uLv: '段階 {n}/{m}', uBuyNow: '買う · 玉 {n}', uNoOrbs: '玉が足りない', tCaught: '見つかった! 明るいマスから影へ',
+    uPurse: 'ふくらんだ箱', uReach: '長い糸', uBlade: '強い火薬', uPierce: '貫く羽根', uMoon: '月の器', uQueue: '長い列', uFuse: '長い導火線', uVeil: '狐の面', uEar: '鋭い耳', uNet: '蝦蟇の影人形', uShade: '蝙蝠の影人形', uSpark: '竜の影人形',
+    uPurseDesc: '最初の銭 +10', uReachDesc: '影人形の射程 +0.25マス', uBladeDesc: '灯りの爆発ダメージ +0.5', uPierceDesc: '鶴の影人形のダーツが近くの敵をもう一体当てる', uMoonDesc: '月明かりの最大 +20', uQueueDesc: '投げる列 +1', uFuseDesc: '連鎖の半径 +0.25マス', uVeilDesc: '敵に盗まれる銭が減る', uEarDesc: '光の予告が0.3秒早く見える', uNetDesc: '蝦蟇の影人形が使える', uShadeDesc: '蝙蝠の影人形が使える', uSparkDesc: '竜の影人形が使える',
     uBuy: '玉 {n}', uOrbs: '狐の玉',
     oOver: '夜が終わった', oScore: 'スコア', oBest: 'ベスト', oWave: 'ウェーブ {n}', oOrbs: '狐の玉 +{n}', oRankDay: '今日', oRankWeek: '今週', oRankMax: '{n}位圏外', oPosting: 'ランキングに送信中...', oSignedOut: 'ログインするとランキングに載る', oNoBoard: 'ランキングがないので自分の記録だけ',
-    whyBoss: '駕籠に銭をさらわれた。駕籠の提灯から消そう', whyCaught: 'よく見つかった。赤い予告ですぐよけよう', whySleep: '影人形が光の中で眠っていた。暗い所に置こう', whyNoTower: '影人形なしだった。場所に置いてみよう', whySpent: '銭を使い切った。少しは残しておこう', whySteal: '袋を持つ敵を逃した。先にねらおう', whyCp: '途中からは難しい。最初からやってみよう', whyNeutral: 'よくやった! もう一ウェーブ先へ',
+    whyBoss: '駕籠に銭をさらわれた。駕籠の提灯から消そう', whyCaught: 'よく見つかった。赤い予告ですぐよけよう', whySleep: '影人形が光の中で眠っていた。暗い所に置こう', whyNoTower: '影人形なしだった。道のそばに置いてみよう', whySpent: '銭を使い切った。少しは残しておこう', whySteal: '袋を持つ敵を逃した。先にねらおう', whyCp: '途中からは難しい。最初からやってみよう', whyNeutral: 'よくやった! もう一ウェーブ先へ',
     bToday: '今日', bWeek: '今週', bMe: '自分', bEmpty: 'まだ記録がない', bEnds: 'あと{t}で更新', bMine: '自分の記録', bFail: 'ランキングを読みこめない',
     sLang: '言語', sSfx: '効果音', sAmb: '環境音', sMute: 'ミュート', sShake: '画面のゆれ', sFlash: 'フラッシュ', sLefty: '左手配置', sQuality: '軽量モード', sQAuto: '自動', sQLow: '低', sTut: '練習する', sWipe: '記録を消す', sWipeAsk: '本当に消す?',
     pPaused: 'ポーズ', pQuit: 'やめる', pQuitAsk: '本当にやめる?',
-    help1: '暗いマスだけ歩ける。明るいマスはさけよう', help2: '灯籠や敵を押すと飛刀を投げる。灯りが消えた敵は ? を出して迷う', help3: 'はじけた灯籠は隣へ広がる。連鎖スコア!', help4: '場所に影人形を置こう。光の中では眠る', help5: '月ボタンを押すと時が止まる', help6: '敵が銭を盗む。箱が空になると終わり',
+    help1: '狐は飛刀で灯りだけをはじけさせる。敵は影人形が倒す', help2: '灯籠や提灯を持った敵を押すとはじける。灯りが消えた敵は ? を出して迷う', help3: 'はじけた灯籠は隣へ広がる。連鎖スコア!', help4: '道以外の空きマスならどこでも影人形を置ける。光を浴び続けると眠る', help5: '月ボタンを押すと時が止まる', help6: '敵が銭を盗む。箱が空になると終わり',
     localSave: 'この端末だけに保存', wiped: '記録を消した'
   },
   zh: {
-    langName: '中文', title: 'UMBRA FOX', subtitle: '灯会之夜的影子义贼', tagline: '光是敌，影是路',
+    langName: '中文', title: 'UMBRA FOX', subtitle: '灯会之夜的影子义贼', tagline: '光是敌，影是友',
     start: '开始', resume: '继续', retry: '再来', back: '返回', close: '关闭', ok: '确定', yes: '是', no: '否', skip: '跳过', max: 'MAX', locked: '未解锁', new: '新',
     mPlay: '出发', mUpgrade: '升级', mBoard: '排行榜', mSettings: '设置', mHelp: '玩法',
     d1Name: '河渡口', d2Name: '夜市街', d3Name: '红灯桥', d4Name: '竹林院', d5Name: '衙门前院',
@@ -8899,27 +8793,27 @@ const STRINGS = {
     dLockedBy: '在{d}通过第{n}波', dLockedS: '通过第{n}波', dBest: '最高分', dWave: '最高波 {n}', dDawn: '黎明', dNew: '还没去过', fromStart: '从头开始', fromWave: '从第{n}波',
     hCoins: '铜钱', hWave: '第{n}波', hScore: '分数', hCombo: '{n}连锁', hNext: '下一波', hCallNow: '立刻召来 +{n}', hQueue: '投掷队列', hCancel: '清空队列', hLatched: '停止锁定', hHold: '停止中', hNoMoon: '月光不足', hNoMoonTip: '击倒敌人、引爆灯笼会积攒月光', hLeft: '剩余敌人 {n}', hBuild: '第{n}波准备，摆放影偶吧',
     tutLabel: '练习', bWave: '第{n}波', bWaveBoss: '第{n}波 官轿来了!',
-    pvMove: '沿影子移动', pvShoot: '掷出飞刀', pvQueue: '加入投掷队列', pvBuild: '影偶摆放点', pvTower: '升级或卖出', pvClose: '关闭菜单',
+    pvMove: '沿影子移动', pvShoot: '引爆灯火', pvQueue: '加入投掷队列', pvBuild: '影偶摆放点', pvTower: '升级或卖出', pvClose: '关闭菜单',
     eGuard: '提灯捕快', eNight: '巡夜人', eSquib: '爆竹小厮', eShield: '藤牌捕快', eLamplighter: '点灯人', eMonk: '佛光和尚', eKite: '孔明灯', ePalanquin: '官轿',
-    eGuardTip: '先引爆灯笼让路变暗，再用飞刀击倒', eNightTip: '没有灯笼，黑暗中也会靠近', eSquibTip: '快但弱。爆炸范围很大', eShieldTip: '正面挡刀。用灯笼爆炸击倒', eLamplighterTip: '会重新点亮灯笼。先击倒它', eMonkTip: '佛光照亮一大片。用影偶拦住', eKiteTip: '空中的大灯。引爆可大连锁', ePalanquinTip: '挂着四盏灯的官轿。逐个熄灭',
+    eGuardTip: '引爆灯笼，暗处的影偶就会击倒他', eNightTip: '没有灯笼，黑暗中也会靠近', eSquibTip: '快但弱。爆炸范围很大', eShieldTip: '盾牌挡住飞刀。用附近灯笼的爆炸破盾', eLamplighterTip: '会重新点亮灯笼。先击倒它', eMonkTip: '佛光照亮一大片。用影偶拦住', eKiteTip: '空中的大灯。引爆可大连锁', ePalanquinTip: '挂着四盏灯的官轿。逐个熄灭',
     tDart: '鹤影偶', tNet: '蟾影偶', tShade: '蝠影偶', tSpark: '龙影偶',
     tDartDesc: '向附近敌人射出羽箭', tNetDesc: '喷出墨线让敌人变慢', tShadeDesc: '用影子覆盖周围', tSparkDesc: '甩出火星引爆灯笼',
     tUpgrade: '升到{n}级', tSell: '卖出 +{n}', tAsleep: '睡着',
     gTwoGates: '两座大门', gBoats: '灯船', gWind: '阵风', gBeam: '探照灯',
-    gTwoGatesTip: '敌人从两扇门来。守住汇合的路', gBoatsTip: '船上的灯照亮河岸驶过', gWindTip: '阵风让灯笼暂时熄灭。好机会', gBeamTip: '望楼灯光会转。看到红色预警就躲开',
-    rLit: '不能走进亮处', rCut: '影子路断了', rWall: '是墙，过不去', rWater: '是水，过不去', rFar: '飞刀够不着', rFull: '投掷队列已满', rPoor: '铜钱不够', rCap: '蝠影偶最多两个', rBlocked: '被盾挡住了。瞄准灯笼', rNoMoon: '月光不够', rStun: '头晕，暂时不能动', rHere: '已经在这里', rOut: '地图外', rCd: '飞刀准备中', rGone: '目标消失了', rLocked: '尚未解锁',
-    wCoinLow: '钱箱快空了!', wChest: '铜钱被偷了!', wChestNear: '敌人靠近钱箱!', wLastChance: '最后机会! 击倒背钱袋的敌人', wTrapped: '被困住了! 引爆灯笼开路', wSleep: '影偶在光里会睡着', wRelight: '熄灭的灯笼快要重新亮起', wBoss: '官轿来了!', wBossRelight: '官轿重新点亮灯笼', wCaught: '被发现了! 失去{n}枚铜钱', wGone: '被带走了{n}枚铜钱',
+    gTwoGatesTip: '敌人从两扇门来。守住汇合的路', gBoatsTip: '船上的灯照亮河岸驶过', gWindTip: '阵风让灯笼暂时熄灭。好机会', gBeamTip: '望楼灯光会转。被照到的影偶会睡着',
+    rLit: '不能走进亮处', rCut: '影子路断了', rPath: '路上和灯笼处不能摆放', rNoLamp: '没有灯的敌人交给影偶', rWall: '是墙，过不去', rWater: '是水，过不去', rFar: '飞刀够不着', rFull: '投掷队列已满', rPoor: '铜钱不够', rCap: '蝠影偶最多两个', rBlocked: '被盾挡住了。瞄准灯笼', rNoMoon: '月光不够', rStun: '头晕，暂时不能动', rHere: '已经在这里', rOut: '地图外', rCd: '飞刀准备中', rGone: '目标消失了', rLocked: '尚未解锁',
+    wCoinLow: '钱箱快空了!', wChest: '铜钱被偷了!', wChestNear: '敌人靠近钱箱!', wLastChance: '最后机会! 击倒背钱袋的敌人', wTrapped: '被困住了! 引爆灯笼开路', wSleep: '影偶久照光会睡着', wRelight: '熄灭的灯笼快要重新亮起', wBoss: '官轿来了!', wBossRelight: '官轿重新点亮灯笼', wCaught: '被发现了! 失去{n}枚铜钱', wGone: '被带走了{n}枚铜钱',
     aClose: '好险!', aBack: '夺回{n}枚铜钱', aWaveClear: '第{n}波通过!', aPerfect: '完美!', aCombo: '{n}连锁!', aUnlock: '{d}已开放!', aDawn: '爆开的灯笼周围变暗了', aDawnBell: '黎明钟声! 无尽之夜开始', aSaveFail: '保存失败，正在重试', aNewRecord: '新纪录!',
-    t0Move: '点暗处的格子，在影子里移动', t0Lit: '亮处不能走。选暗处', t1Lantern: '点灯会的灯笼，用飞刀引爆', t1Dark: '灯笼熄灭后周围会变暗', t2Guard: '先引爆捕快的灯笼再击倒他', t2Again: '好! 现在击倒捕快', t2Back: '捕快回到起点了', t3Slot: '点发光的位置摆放影偶', t4Sleep: '光里的影偶会睡着。熄灭灯笼', t5Hold: '按住月亮按钮，时间就会停止', t5Queue: '停止时点目标排队', t5Release: '松手就一起掷出', t6Warn: '看到红色预警就躲进影子', t6Caught: '被发现了。再试一次', t7Chest: '守住钱箱里的铜钱到最后', tutSkip: '跳过练习', tutAgain: '下一局会再次练习', tutSkipped: '已跳过练习', t4Wake: '醒了! 影偶只在影子里行动', t4Early: '好! 在影偶睡着前熄灭了灯', t6Good: '躲得好! 红色预警 = 马上变亮', gTip: '提示', gSleepT: '影偶睡着了', gSleep: '光里的影偶不能射击。引爆照着它的灯，它就会醒来，并暂时以两倍速度射击。', gLostT: '? = 迷路的敌人', gLost: '灯熄灭的敌人头上出现 ?，摸索着慢慢走。飞刀会直接打中身体。', aLost: '灯熄灭的敌人会出现 ? 并迷路', bLoading: '载入中…', uLv: '等级 {n}/{m}', uBuyNow: '购买 · 狐珠 {n}', uNoOrbs: '狐珠不足', tCaught: '被发现了! 离开亮处躲进影子',
-    uPurse: '满满钱箱', uReach: '长臂', uBlade: '利刃飞刀', uPierce: '穿透飞刀', uMoon: '月光碗', uQueue: '长队列', uFuse: '长引线', uVeil: '狐狸面具', uEar: '灵耳', uNet: '蟾影偶', uShade: '蝠影偶', uSpark: '龙影偶',
-    uPurseDesc: '初始铜钱 +10', uReachDesc: '飞刀射程 +0.5格', uBladeDesc: '飞刀伤害 +1', uPierceDesc: '命中后再击中附近一个敌人', uMoonDesc: '月光上限 +20', uQueueDesc: '投掷队列 +1', uFuseDesc: '连锁半径 +0.25格', uVeilDesc: '被发现时损失的铜钱减少', uEarDesc: '光的预警提前0.3秒出现', uNetDesc: '可以摆放蟾影偶', uShadeDesc: '可以摆放蝠影偶', uSparkDesc: '可以摆放龙影偶',
+    t0Move: '点暗处的格子，在影子里移动', t0Lit: '亮处不能走。选暗处', t1Lantern: '点灯会的灯笼，用飞刀引爆', t1Dark: '灯笼熄灭后周围会变暗', t2Guard: '点捕快的灯笼引爆它。暗处的影偶会击倒他', t2Again: '好! 影偶会击倒捕快', t2Back: '捕快回到起点了', t3Slot: '点路边的空格摆放影偶', t4Sleep: '久照光的影偶会睡着。熄灭灯笼', t5Hold: '按住月亮按钮，时间就会停止', t5Queue: '停止时点灯笼排队', t5Release: '松手就一起掷出', t6Warn: '看到红色预警就躲进影子', t6Caught: '被发现了。再试一次', t7Chest: '守住钱箱里的铜钱到最后', tutSkip: '跳过练习', tutAgain: '下一局会再次练习', tutSkipped: '已跳过练习', t4Wake: '醒了! 影偶只在影子里行动', t4Early: '好! 在影偶睡着前熄灭了灯', t6Good: '躲得好! 红色预警 = 马上变亮', gTip: '提示', gSleepT: '影偶睡着了', gSleep: '影偶被光照超过2秒就会睡着(头上的zz会涨满)。引爆照着它的灯，它就会醒来，并暂时以两倍速度射击。', gLostT: '? = 迷路的敌人', gLost: '灯熄灭的敌人头上出现 ?，摸索着慢慢走。正是影偶出手的好时机。', aLost: '灯熄灭的敌人会出现 ? 并迷路', bLoading: '载入中…', uLv: '等级 {n}/{m}', uBuyNow: '购买 · 狐珠 {n}', uNoOrbs: '狐珠不足', tCaught: '被发现了! 离开亮处躲进影子',
+    uPurse: '满满钱箱', uReach: '长线', uBlade: '烈火药', uPierce: '穿透羽毛', uMoon: '月光碗', uQueue: '长队列', uFuse: '长引线', uVeil: '狐狸面具', uEar: '灵耳', uNet: '蟾影偶', uShade: '蝠影偶', uSpark: '龙影偶',
+    uPurseDesc: '初始铜钱 +10', uReachDesc: '影偶射程 +0.25格', uBladeDesc: '灯笼爆炸伤害 +0.5', uPierceDesc: '鹤影偶的飞镖再击中附近一个敌人', uMoonDesc: '月光上限 +20', uQueueDesc: '投掷队列 +1', uFuseDesc: '连锁半径 +0.25格', uVeilDesc: '敌人偷走的铜钱减少', uEarDesc: '光的预警提前0.3秒出现', uNetDesc: '可以摆放蟾影偶', uShadeDesc: '可以摆放蝠影偶', uSparkDesc: '可以摆放龙影偶',
     uBuy: '狐珠 {n}', uOrbs: '狐珠',
     oOver: '夜晚结束了', oScore: '分数', oBest: '最高', oWave: '第{n}波', oOrbs: '狐珠 +{n}', oRankDay: '今天', oRankWeek: '本周', oRankMax: '{n}名以外', oPosting: '正在上传分数...', oSignedOut: '登录后可进入排行榜', oNoBoard: '没有排行榜，只显示自己的记录',
-    whyBoss: '官轿卷走了铜钱。先熄灭官轿的灯笼', whyCaught: '常被发现。看到红色预警马上躲', whySleep: '影偶在光里睡着了。摆在暗处', whyNoTower: '没有摆影偶。试着在位置上摆放', whySpent: '铜钱花光了。留一点在钱箱里', whySteal: '让背钱袋的敌人跑了。先打它们', whyCp: '从中间开始很难。从头试试', whyNeutral: '干得好! 再多撑一波',
+    whyBoss: '官轿卷走了铜钱。先熄灭官轿的灯笼', whyCaught: '常被发现。看到红色预警马上躲', whySleep: '影偶在光里睡着了。摆在暗处', whyNoTower: '没有摆影偶。试着摆在路边', whySpent: '铜钱花光了。留一点在钱箱里', whySteal: '让背钱袋的敌人跑了。先打它们', whyCp: '从中间开始很难。从头试试', whyNeutral: '干得好! 再多撑一波',
     bToday: '今天', bWeek: '本周', bMe: '我', bEmpty: '还没有记录', bEnds: '{t}后重置', bMine: '我的记录', bFail: '无法载入排行榜',
     sLang: '语言', sSfx: '音效', sAmb: '环境音', sMute: '静音', sShake: '画面震动', sFlash: '闪光', sLefty: '左手布局', sQuality: '低画质模式', sQAuto: '自动', sQLow: '低', sTut: '再次练习', sWipe: '清除记录', sWipeAsk: '确定清除?',
     pPaused: '暂停', pQuit: '结束', pQuitAsk: '确定结束?',
-    help1: '只能走暗处的格子。避开亮处', help2: '点灯笼或敌人掷出飞刀。灯熄灭的敌人会出现 ? 并迷路', help3: '爆开的灯笼会引燃旁边的灯笼。连锁得分!', help4: '在位置上摆放影偶。光里会睡着', help5: '按住月亮按钮时间停止', help6: '敌人会偷铜钱。钱箱空了就结束',
+    help1: '狐狸只用飞刀引爆灯笼。敌人交给影偶', help2: '点灯笼或提灯的敌人就会引爆。灯熄灭的敌人会出现 ? 并迷路', help3: '爆开的灯笼会引燃旁边的灯笼。连锁得分!', help4: '路以外的空格都能摆影偶。久照光会睡着', help5: '按住月亮按钮时间停止', help6: '敌人会偷铜钱。钱箱空了就结束',
     localSave: '只保存在本设备', wiped: '记录已清除'
   }
 };
